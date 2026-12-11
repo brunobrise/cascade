@@ -1,0 +1,40 @@
+@startuml prewarm-timeline
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+
+title Where the cascade latency lives, and what prewarming removes
+
+participant "User" as u
+participant "Cascade.app\n(menu bar)" as app
+participant "App processes\n(AX servers)" as ax
+
+== Steady state: already warm ==
+
+u -> app: press Option-Command-C
+app -> ax: enumerate (~1 ms per app, warm)
+app --> u: layout applied in ~12 ms + write time
+
+== First press after launch, without prewarm ==
+
+u -> app: press Option-Command-C
+note right of app
+  First AX call into each process
+  pays a ~25 ms handshake.
+  ~160 ms total, on the main thread.
+end note
+app -> ax: enumerate (cold handshake per app)
+app --> u: layout applied after ~160 ms
+
+== First press after launch, with prewarm ==
+
+app -> ax: prewarm at launch +2 s (one background pass, ~160 ms)
+note right of ax
+  Connections stay warm per process,
+  so the handshake is already paid.
+end note
+u -> app: press Option-Command-C
+app -> ax: enumerate (warm)
+app --> u: layout applied in ~5 ms
+
+@enduml

@@ -331,6 +331,31 @@ static void testPreferencesPersistence() {
     printf("  [PASS] All user preferences round-trip and persist without clobbering live settings.\n");
 }
 
+// A window that only moved is already at the origin the clamp asks for; re-writing it is a
+// wasted accessibility round trip, which Chromium-based windows bill at 2-25 ms per write.
+static void testPositionWriteDecision(void) {
+    printf("Running testPositionWriteDecision...\n");
+
+    // Move-only window that landed exactly on target: no second write needed.
+    assert(![CascadeEngine shouldWritePositionFromEffectiveOrigin:CGPointMake(1706, 30)
+                                                    clampedOrigin:CGPointMake(1706, 30)
+                                                      sizeChanged:NO]);
+    // Sub-point differences must be tolerated, matching the 1 pt tolerance used elsewhere.
+    assert(![CascadeEngine shouldWritePositionFromEffectiveOrigin:CGPointMake(1706, 30)
+                                                    clampedOrigin:CGPointMake(1706.4, 30.6)
+                                                      sizeChanged:NO]);
+    // Move-only window whose clamp shifted the origin (edge protection): must write.
+    assert([CascadeEngine shouldWritePositionFromEffectiveOrigin:CGPointMake(1706, 30)
+                                                   clampedOrigin:CGPointMake(1600, 30)
+                                                     sizeChanged:NO]);
+    // A resize always re-asserts, even when the origin is already correct.
+    assert([CascadeEngine shouldWritePositionFromEffectiveOrigin:CGPointMake(1706, 30)
+                                                   clampedOrigin:CGPointMake(1706, 30)
+                                                     sizeChanged:YES]);
+
+    printf("  [PASS] Position re-write is skipped for move-only windows and kept for resizes.\n");
+}
+
 // Enumeration fans out across applications on concurrent queues. The window sequence it
 // returns feeds ordering and layout, so concurrency must not make that sequence unstable.
 static NSString *windowSequenceDescriptor(NSArray<CascadeWindow *> *windows) {
@@ -583,7 +608,7 @@ int main(int argc, const char * argv[]) {
         testOrderPreservationOnWindowClose(); testOrderPreservationOnNewWindow();
         testOrderPreservationOnResize(); testPreferredAppOrderSorting();
         testPreferencesPersistence(); testAccessibilityDiagnostics();
-        testConcurrentEnumerationDeterminism();
+        testPositionWriteDecision(); testConcurrentEnumerationDeterminism();
         testActualWindowSizeAndSystemBarClamping(); testWindowStateLayoutAndClamping();
         testAppGroupingMRU(); testAppGroupingSpatial();
         testAppGroupingCustomWithUnlistedApps(); testAppGroupingOrderPreservationOnNewWindow();

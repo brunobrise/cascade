@@ -101,6 +101,10 @@ typedef NS_ENUM(NSInteger, CascadeDockEdge) {
                          usableFrame:(CGRect)usableFrame;
 + (void)applyLayoutToWindows:(NSArray<CascadeWindow *> *)windows
                     restackZ:(BOOL)restackZ;
++ (void)prewarmAccessibilityConnections;
++ (BOOL)shouldWritePositionFromEffectiveOrigin:(CGPoint)effectiveOrigin
+                                 clampedOrigin:(CGPoint)clampedOrigin
+                                  sizeChanged:(BOOL)sizeChanged;
 + (CascadeWindow *)frontmostStandardWindow;
 + (CascadeDockEdge)parseDockEdgeString:(NSString *)string;
 + (CascadeLayoutStyle)parseLayoutStyleString:(NSString *)string;

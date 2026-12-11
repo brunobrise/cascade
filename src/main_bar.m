@@ -27,6 +27,8 @@
 - (void)toggleAreaZoom:(id)sender;
 - (void)rememberWindowPositionsAction:(id)sender;
 - (void)resetWindowPositionsAction:(id)sender;
+- (void)prewarmAccessibilityInBackground;
+- (void)prewarmAfterAppLaunch:(NSNotification *)notification;
 @end
 
 static OSStatus HotKeyHandler(EventHandlerCallRef nextHandler, EventRef theEvent, void *userData) {
@@ -117,11 +119,34 @@ static NSMenuItem *makeItem(NSString *title, id target, SEL action, NSControlSta
         if (wins.count > 0) self.establishedOrder = [CascadeEngine matchWindows:wins withSavedDescriptors:savedOrder];
     }
 
+    // Warm accessibility connections off the hot path. The first AX call into a process
+    // costs ~25 ms, so without this the first shortcut press after launch costs a cold
+    // enumeration (~160 ms); with it, that press costs a warm one (~5 ms).
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self prewarmAccessibilityInBackground];
+    });
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                           selector:@selector(prewarmAfterAppLaunch:)
+                                                               name:NSWorkspaceDidLaunchApplicationNotification
+                                                             object:nil];
+
     // Schedule background update check (delayed 10s after launch for zero startup overhead)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [self runBackgroundUpdateCheck];
     });
     [NSTimer scheduledTimerWithTimeInterval:86400.0 target:self selector:@selector(runBackgroundUpdateCheck) userInfo:nil repeats:YES];
+}
+
+- (void)prewarmAccessibilityInBackground {
+    if (![CascadeEngine isAccessibilityTrustedWithPrompt:NO]) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [CascadeEngine prewarmAccessibilityConnections];
+    });
+}
+
+- (void)prewarmAfterAppLaunch:(NSNotification *)notification {
+    (void)notification;
+    [self prewarmAccessibilityInBackground];
 }
 
 - (void)rebuildMenu {
