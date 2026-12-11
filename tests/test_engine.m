@@ -331,6 +331,66 @@ static void testPreferencesPersistence() {
     printf("  [PASS] All user preferences round-trip and persist without clobbering live settings.\n");
 }
 
+// Enumeration fans out across applications on concurrent queues. The window sequence it
+// returns feeds ordering and layout, so concurrency must not make that sequence unstable.
+static NSString *windowSequenceDescriptor(NSArray<CascadeWindow *> *windows) {
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:windows.count];
+    for (CascadeWindow *w in windows) [parts addObject:[NSString stringWithFormat:@"%d:%@", w.pid, w.appName]];
+    return [parts componentsJoinedByString:@"|"];
+}
+
+static void testConcurrentEnumerationDeterminism() {
+    printf("Running testConcurrentEnumerationDeterminism...\n");
+    if (![CascadeEngine isAccessibilityTrustedWithPrompt:NO]) {
+        printf("  [SKIP] Accessibility permission not granted (CI or fresh install).\n");
+        return;
+    }
+
+    NSArray<CascadeWindow *> *first = [CascadeEngine collectStandardWindowsWithOnly:nil exclude:nil];
+    NSString *expected = windowSequenceDescriptor(first);
+
+    // Stability across repeated collection: a slot-assembly race would shuffle this.
+    for (int i = 0; i < 3; i++) {
+        NSArray<CascadeWindow *> *again = [CascadeEngine collectStandardWindowsWithOnly:nil exclude:nil];
+        assert(again.count == first.count);
+        assert([windowSequenceDescriptor(again) isEqualToString:expected]);
+    }
+
+    // Application contiguity invariant: an app's windows must occupy one consecutive run.
+    NSMutableSet<NSString *> *closed = [NSMutableSet set];
+    NSString *previous = nil;
+    for (CascadeWindow *w in first) {
+        if (previous && [previous isEqualToString:w.appName]) continue;
+        assert(![closed containsObject:w.appName]);
+        if (previous) [closed addObject:previous];
+        previous = w.appName;
+    }
+
+    // Z-rank must ascend within each contiguous app run.
+    for (NSUInteger i = 1; i < first.count; i++) {
+        if (![first[i].appName isEqualToString:first[i - 1].appName]) continue;
+        assert(first[i].zRank > first[i - 1].zRank);
+    }
+
+    // Only/exclude filters must still gate enumeration.
+    if (first.count > 0) {
+        NSArray<CascadeWindow *> *only = [CascadeEngine collectStandardWindowsWithOnly:@[first[0].appName] exclude:nil];
+        for (CascadeWindow *w in only) assert([w.appName isEqualToString:first[0].appName]);
+        assert(only.count <= first.count);
+    }
+    if (first.count > 1) {
+        NSArray<CascadeWindow *> *excluded = [CascadeEngine collectStandardWindowsWithOnly:nil exclude:@[first[0].appName]];
+        NSUInteger removed = 0;
+        for (CascadeWindow *w in first) {
+            if ([w.appName isEqualToString:first[0].appName]) removed++;
+        }
+        for (CascadeWindow *w in excluded) assert(![w.appName isEqualToString:first[0].appName]);
+        assert(excluded.count == first.count - removed);
+    }
+
+    printf("  [PASS] Concurrent enumeration is deterministic, app-contiguous, and filter-correct.\n");
+}
+
 static void testAccessibilityDiagnostics() {
     printf("Running testAccessibilityDiagnostics...\n");
     NSDictionary *diag = [CascadeEngine accessibilityDiagnostics];
@@ -523,6 +583,7 @@ int main(int argc, const char * argv[]) {
         testOrderPreservationOnWindowClose(); testOrderPreservationOnNewWindow();
         testOrderPreservationOnResize(); testPreferredAppOrderSorting();
         testPreferencesPersistence(); testAccessibilityDiagnostics();
+        testConcurrentEnumerationDeterminism();
         testActualWindowSizeAndSystemBarClamping(); testWindowStateLayoutAndClamping();
         testAppGroupingMRU(); testAppGroupingSpatial();
         testAppGroupingCustomWithUnlistedApps(); testAppGroupingOrderPreservationOnNewWindow();

@@ -120,58 +120,111 @@ static BOOL listMatchesApp(NSArray<NSString *> *list, NSString *appName) {
         if (!pidToZRank[pid]) pidToZRank[pid] = @(zRank++);
     }
 
-    NSMutableArray<CascadeWindow *> *result = [NSMutableArray array];
-    NSArray<NSRunningApplication *> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
-
-    for (NSRunningApplication *app in apps) {
+    NSMutableArray<NSRunningApplication *> *apps = [NSMutableArray array];
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
         if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
         NSString *appName = app.localizedName ?: @"";
         if (onlyApps && !listMatchesApp(onlyApps, appName)) continue;
         if (excludeApps && listMatchesApp(excludeApps, appName)) continue;
+        [apps addObject:app];
+    }
+    if (apps.count == 0) return @[];
 
-        pid_t pid = app.processIdentifier;
-        AXUIElementRef appRef = AXUIElementCreateApplication(pid);
-        if (!appRef) continue;
+    // Each app is a separate process, so its accessibility handshake and attribute
+    // traffic can proceed independently. Fanning out per app collapses the serial
+    // ~25 ms per-process handshake into one round; fanning out per window does not
+    // help, because an app serialises its own accessibility requests.
+    NSMutableArray *slots = [NSMutableArray arrayWithCapacity:apps.count];
+    for (NSUInteger i = 0; i < apps.count; i++) [slots addObject:[NSNull null]];
 
-        CFTypeRef winsRef = NULL;
-        if (AXUIElementCopyAttributeValue(appRef, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
-            NSArray *appWins = (NSArray *)CFBridgingRelease(winsRef);
-            NSUInteger winIdx = 0;
-            for (id winObj in appWins) {
-                AXUIElementRef win = (__bridge AXUIElementRef)winObj;
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    pid_t ownPid = getpid();
 
-                CFTypeRef subroleRef = NULL, minRef = NULL, titleRef = NULL, posRef = NULL, szRef = NULL;
-                AXUIElementCopyAttributeValue(win, kAXSubroleAttribute, &subroleRef);
-                AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute, &minRef);
-                AXUIElementCopyAttributeValue(win, kAXTitleAttribute, &titleRef);
-                AXUIElementCopyAttributeValue(win, kAXPositionAttribute, &posRef);
-                AXUIElementCopyAttributeValue(win, kAXSizeAttribute, &szRef);
+    for (NSUInteger i = 0; i < apps.count; i++) {
+        NSRunningApplication *app = apps[i];
+        if (app.processIdentifier == ownPid) {
+            // Accessibility reads on our own windows run inline through AppKit, which
+            // is main-thread only, so they must not be dispatched to a worker queue.
+            slots[i] = [self windowsForApp:app zRanks:pidToZRank];
+            continue;
+        }
+        dispatch_group_async(group, queue, ^{
+            NSArray<CascadeWindow *> *found = [CascadeEngine windowsForApp:app zRanks:pidToZRank];
+            @synchronized (slots) { slots[i] = found; }
+        });
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
 
-                NSString *subrole = subroleRef ? (NSString *)CFBridgingRelease(subroleRef) : @"";
-                BOOL isMin = minRef ? CFBooleanGetValue((CFBooleanRef)minRef) : NO;
-                if (minRef) CFRelease(minRef);
-                CGPoint curPos = CGPointZero; CGSize curSize = CGSizeZero;
-                if (posRef) { AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &curPos); CFRelease(posRef); }
-                if (szRef) { AXValueGetValue((AXValueRef)szRef, kAXValueTypeCGSize, &curSize); CFRelease(szRef); }
-                NSString *title = titleRef ? (NSString *)CFBridgingRelease(titleRef) : @"";
+    NSMutableArray<CascadeWindow *> *result = [NSMutableArray array];
+    for (id slot in slots) {
+        if (slot == [NSNull null]) continue;
+        [result addObjectsFromArray:slot];
+    }
+    return result;
+}
 
-                if ([subrole isEqualToString:@"AXStandardWindow"] && !isMin && curSize.width > 100 && curSize.height > 100) {
-                    CascadeWindow *cw = [[CascadeWindow alloc] init];
-                    cw.appName = appName;
-                    cw.title = title;
-                    cw.pid = pid;
-                    cw.axRef = (AXUIElementRef)CFRetain(win);
-                    cw.currentFrame = CGRectMake(curPos.x, curPos.y, curSize.width, curSize.height);
-                    NSInteger baseRank = [pidToZRank[@(pid)] integerValue] ?: 999;
-                    cw.zRank = baseRank * 1000 + (winIdx++);
-                    [result addObject:cw];
-                }
+// Bounds how long a single wedged application can stall a cascade. The timeout is a
+// process-wide setting, so it must be installed on the system-wide element: a value set
+// on an application element covers calls on that element only, not on its windows.
++ (void)configureAccessibilityTimeout {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+        if (systemWide) {
+            AXUIElementSetMessagingTimeout(systemWide, 1.0f);
+            CFRelease(systemWide);
+        }
+    });
+}
+
++ (NSArray<CascadeWindow *> *)windowsForApp:(NSRunningApplication *)app
+                                    zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank {
+    [self configureAccessibilityTimeout];
+
+    pid_t pid = app.processIdentifier;
+    NSString *appName = app.localizedName ?: @"";
+    AXUIElementRef appRef = AXUIElementCreateApplication(pid);
+    if (!appRef) return @[];
+
+    NSMutableArray<CascadeWindow *> *found = [NSMutableArray array];
+    CFTypeRef winsRef = NULL;
+    if (AXUIElementCopyAttributeValue(appRef, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
+        NSArray *appWins = (NSArray *)CFBridgingRelease(winsRef);
+        NSUInteger winIdx = 0;
+        for (id winObj in appWins) {
+            AXUIElementRef win = (__bridge AXUIElementRef)winObj;
+
+            CFTypeRef subroleRef = NULL, minRef = NULL, titleRef = NULL, posRef = NULL, szRef = NULL;
+            AXUIElementCopyAttributeValue(win, kAXSubroleAttribute, &subroleRef);
+            AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute, &minRef);
+            AXUIElementCopyAttributeValue(win, kAXTitleAttribute, &titleRef);
+            AXUIElementCopyAttributeValue(win, kAXPositionAttribute, &posRef);
+            AXUIElementCopyAttributeValue(win, kAXSizeAttribute, &szRef);
+
+            NSString *subrole = subroleRef ? (NSString *)CFBridgingRelease(subroleRef) : @"";
+            BOOL isMin = minRef ? CFBooleanGetValue((CFBooleanRef)minRef) : NO;
+            if (minRef) CFRelease(minRef);
+            CGPoint curPos = CGPointZero; CGSize curSize = CGSizeZero;
+            if (posRef) { AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &curPos); CFRelease(posRef); }
+            if (szRef) { AXValueGetValue((AXValueRef)szRef, kAXValueTypeCGSize, &curSize); CFRelease(szRef); }
+            NSString *title = titleRef ? (NSString *)CFBridgingRelease(titleRef) : @"";
+
+            if ([subrole isEqualToString:@"AXStandardWindow"] && !isMin && curSize.width > 100 && curSize.height > 100) {
+                CascadeWindow *cw = [[CascadeWindow alloc] init];
+                cw.appName = appName;
+                cw.title = title;
+                cw.pid = pid;
+                cw.axRef = (AXUIElementRef)CFRetain(win);
+                cw.currentFrame = CGRectMake(curPos.x, curPos.y, curSize.width, curSize.height);
+                NSInteger baseRank = [pidToZRank[@(pid)] integerValue] ?: 999;
+                cw.zRank = baseRank * 1000 + (winIdx++);
+                [found addObject:cw];
             }
         }
-        CFRelease(appRef);
     }
-
-    return result;
+    CFRelease(appRef);
+    return found;
 }
 
 + (NSUserDefaults *)userDefaults {

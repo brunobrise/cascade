@@ -1,0 +1,53 @@
+@startuml enumeration-fanout
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+
+title Cascade enumeration: serial versus per-application fan-out
+
+package "Before: one serial lane" as before {
+  [CascadeEngine\ncollectStandardWindows] as colOld
+  [App A\n25 ms handshake] as oldA
+  [App B\n25 ms handshake] as oldB
+  [App C\nwedged: 1500 ms] as oldC
+  [result\narray] as oldOut
+
+  colOld --> oldA
+  oldA --> oldB
+  oldB --> oldC
+  oldC --> oldOut
+}
+
+package "After: one task per application" as after {
+  [CascadeEngine\ncollectStandardWindows] as colNew
+  queue "Concurrent queue" as q
+  [App A] as newA
+  [App B] as newB
+  [App C\ncapped at 1000 ms] as newC
+  [(slots\\nindex = app order)] as slots
+  [deterministic\nwindow sequence] as newOut
+
+  colNew --> q
+  q --> newA
+  q --> newB
+  q --> newC
+  newA --> slots
+  newB --> slots
+  newC --> slots
+  slots --> newOut
+}
+
+note bottom of oldC
+  Wall time = sum of every app.
+  One wedged app adds its full
+  timeout to the critical path.
+end note
+
+note bottom of slots
+  Results are written into a
+  pre-sized slot array, so the
+  output order stays identical
+  to the serial version.
+end note
+
+@enduml

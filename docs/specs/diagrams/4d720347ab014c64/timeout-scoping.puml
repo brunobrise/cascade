@@ -1,0 +1,44 @@
+@startuml timeout-scoping
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+
+title Where the AX messaging timeout actually applies
+
+rectangle "Setting the timeout on an application element" as appScope {
+  [AXUIElementCreateApplication(pid)] as appEl
+  [kAXWindowsAttribute call] as appCall
+  [window element calls] as winCall
+
+  appCall --> appEl : covered
+  winCall ..> appEl : NOT covered
+}
+
+rectangle "Setting the timeout on the system-wide element" as globalScope {
+  [AXUIElementCreateSystemWide()] as sysEl
+  [app element calls] as sysApp
+  [window element calls] as sysWin
+
+  sysApp --> sysEl : covered
+  sysWin --> sysEl : covered
+}
+
+note right of globalScope
+  Process-wide. This is the only
+  way to bound reads and writes
+  made on window elements.
+  Apple's AXUIElement.h:
+  "Pass the system-wide accessibility
+  object if you want to set the
+  timeout globally for this process."
+end note
+
+note bottom of appScope
+  Measured: an app-level timeout of
+  0.5 s left window-element calls
+  blocking for the full 1.5 s default.
+  Cascade therefore sets 1.0 s on the
+  system-wide element.
+end note
+
+@enduml
