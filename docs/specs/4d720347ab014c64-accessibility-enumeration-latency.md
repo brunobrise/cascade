@@ -98,7 +98,7 @@ changing enumeration, ordering, or the accessibility timeout.
 - Failure paths: an application that times out contributes no windows instead of an error, because a
   timed-out `kAXWindowsAttribute` yields no elements. Its windows are simply left where they are for that
   press.
-- References: [WindowEngine.m](../../../src/WindowEngine.m), [test_engine.m](../../../tests/test_engine.m).
+- References: [WindowEngine.m](../../src/WindowEngine.m), [test_engine.m](../../tests/test_engine.m).
 
 ### 2. Cap the timeout on the system-wide element
 
@@ -124,7 +124,7 @@ timeout call, or before adding per-element timeouts.
   case, so it should be generous rather than tight. Values below 300 ms were measured to drop real windows.
 - Failure paths: a timed-out call may still apply later on the target's side, and `kAXErrorCannotComplete`
   does not mean the frame was refused. Enumeration treats a timeout as "skip this application this round".
-- References: [WindowEngine.m](../../../src/WindowEngine.m).
+- References: [WindowEngine.m](../../src/WindowEngine.m).
 
 ## Rejected optimizations
 
