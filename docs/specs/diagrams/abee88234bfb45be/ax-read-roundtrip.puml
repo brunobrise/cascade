@@ -1,0 +1,42 @@
+@startuml ax-read-roundtrip
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+skinparam sequenceMessageAlign center
+skinparam noteBackgroundColor #F5F5F5
+skinparam noteBorderColor #888888
+
+title Per-window AX snapshot: five round trips before, one after
+
+participant "CascadeEngine\nwindowsForProcess:" as CE
+participant "Target application\naccessibility server" as AX
+
+== Before: kAXWindowsAttribute, then five reads per window ==
+CE -> AX : kAXWindowsAttribute (application element)
+AX --> CE : window elements
+loop each window returned
+  CE -> AX : kAXSubroleAttribute
+  CE -> AX : kAXMinimizedAttribute
+  CE -> AX : kAXTitleAttribute
+  CE -> AX : kAXPositionAttribute
+  CE -> AX : kAXSizeAttribute
+  AX --> CE : one reply per call (five round trips)
+end
+
+== After: kAXWindowsAttribute, then one batch per window ==
+CE -> AX : kAXWindowsAttribute (application element)
+AX --> CE : window elements
+loop each window returned
+  CE -> AX : AXUIElementCopyMultipleAttributeValues\n[subrole, minimized, title, position, size]
+  AX --> CE : CFArray in request order:\nvalue, CFNull, or AXError AXValue
+end
+
+note over CE, AX
+  The application-level kAXWindowsAttribute read is unchanged.
+  A whole-batch failure for a live window falls back to the five
+  individual reads only while the 0.5 s read budget permits.
+  CFNull and inline AXError mean the attribute is missing;
+  wrong CF types are rejected without a cast.
+end note
+
+@enduml

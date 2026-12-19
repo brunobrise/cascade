@@ -1,0 +1,46 @@
+@startuml bounded-fanout-join
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+skinparam sequenceMessageAlign center
+skinparam noteBackgroundColor #F5F5F5
+skinparam noteBorderColor #888888
+
+title Enumeration join: bounded wait and the abandon path
+
+participant "Collector\ncollectStandardWindows..." as C
+participant "One task per application\nglobal concurrent queue" as T
+participant "Shared collector\nslots + abandoned + lock" as S
+
+C -> C : pre-size slots in application order
+C -> T : dispatch_group_async, one task per app
+note over T : readDeadline = task entry + 0.5 s
+
+loop before every AX call
+  T -> S : lock; may start the next read?\n(not abandoned and now before readDeadline)
+  S --> T : yes / no
+  T -> T : issue that AX read when yes
+end
+
+C -> C : dispatch_group_wait(group,\ndispatch time + 2.0 s)
+
+alt all tasks finished before the deadline
+  C -> S : lock; read slots in application order
+  S --> C : every completed slot
+  C -> C : return all completed windows
+else the 2.0 s deadline expires
+  C -> S : lock; abandoned = YES;\ncopy completed slots in application order
+  S --> C : ordered completed subset
+  C -> C : return a fresh immutable array
+  T -> S : late finisher; lock; see abandoned = YES
+  S --> T : drop result; slot is not written
+end
+
+note over C, T
+  A task that exhausts its 0.5 s read budget stops starting
+  calls and may publish only the windows it fully snapshotted.
+  Windows it did not reach stay untouched and are enumerated
+  again on the next press.
+end note
+
+@enduml
