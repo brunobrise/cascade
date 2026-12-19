@@ -2,7 +2,7 @@
 #import <sys/stat.h>
 
 #ifndef CASCADE_VERSION
-#define CASCADE_VERSION "0.29.2"
+#define CASCADE_VERSION "0.29.3"
 #endif
 
 @implementation CascadeUpdateState
