@@ -2,6 +2,7 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 @class CascadeWindow;
+@class CascadeWindowSnapshot;
 @class CascadeAccessibilityCollector;
 
 // Per-application task budget and collector join bound, in seconds.
@@ -35,6 +36,9 @@ FOUNDATION_EXPORT CGRect CascadeClampedFrameForTargetFrame(CGRect targetFrame,
 // Only a true CFBoolean permits the temporary AXEnhancedUserInterface disable.
 FOUNDATION_EXPORT BOOL CascadeShouldDisableEnhancedUserInterface(CFTypeRef value);
 
+// A non-empty list whose every role is AXMenu describes a menu-host surface.
+FOUNDATION_EXPORT BOOL CascadeChildRolesAreMenuOnly(NSArray *childRoles);
+
 // Fixed, ordered attribute arrays used by the batch requests. Window snapshots use
 // [subrole, minimized, title, position, size]; focused-window snapshots use
 // [title, position, size].
@@ -53,6 +57,17 @@ FOUNDATION_EXPORT NSArray<NSString *> *CascadeFocusedWindowSnapshotAttributeName
 + (instancetype)snapshotWithBatchValues:(NSArray *)values
                            forAttributes:(NSArray<NSString *> *)attributes;
 @end
+
+// The standard-window qualification plus the menu-host exclusion decision.
+FOUNDATION_EXPORT BOOL CascadeWindowSnapshotQualifiesForCascade(CascadeWindowSnapshot *snapshot,
+                                                                BOOL isMenuHost);
+
+// Reads a window's direct children and returns YES only when the window has at
+// least one child and every child is AXMenu. Untitled standard windows use this
+// to reject menu-host surfaces such as Telegram's contextual-menu window.
+FOUNDATION_EXPORT BOOL CascadeWindowHasOnlyMenuChildren(AXUIElementRef window,
+                                                        CascadeAccessibilityCollector *collector,
+                                                        CFTimeInterval deadline);
 
 // Performs AXUIElementCopyMultipleAttributeValues with options = 0 and parses a
 // successful positional response. A batch error is returned for the caller to handle.

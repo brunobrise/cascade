@@ -84,6 +84,15 @@ BOOL CascadeShouldDisableEnhancedUserInterface(CFTypeRef value) {
     return CFBooleanGetValue((CFBooleanRef)value);
 }
 
+BOOL CascadeChildRolesAreMenuOnly(NSArray *childRoles) {
+    if (![childRoles isKindOfClass:[NSArray class]] || childRoles.count == 0) return NO;
+    for (id role in childRoles) {
+        if (![role isKindOfClass:[NSString class]]) return NO;
+        if (![(NSString *)role isEqualToString:@"AXMenu"]) return NO;
+    }
+    return YES;
+}
+
 NSArray<NSString *> *CascadeWindowSnapshotAttributeNames(void) {
     static NSArray<NSString *> *names;
     static dispatch_once_t once;
@@ -184,6 +193,48 @@ NSArray<NSString *> *CascadeFocusedWindowSnapshotAttributeNames(void) {
                                    size:size];
 }
 @end
+
+BOOL CascadeWindowSnapshotQualifiesForCascade(CascadeWindowSnapshot *snapshot, BOOL isMenuHost) {
+    if (!snapshot || isMenuHost) return NO;
+    return [snapshot.subrole isEqualToString:@"AXStandardWindow"] && !snapshot.minimized &&
+           snapshot.size.width > 100 && snapshot.size.height > 100;
+}
+
+BOOL CascadeWindowHasOnlyMenuChildren(AXUIElementRef window,
+                                      CascadeAccessibilityCollector *collector,
+                                      CFTimeInterval deadline) {
+    if (!window) return NO;
+    if (collector &&
+        ![collector mayStartReadAtTime:CFAbsoluteTimeGetCurrent() deadline:deadline]) return NO;
+
+    CFTypeRef childrenValue = NULL;
+    AXError childrenError = AXUIElementCopyAttributeValue(window, kAXChildrenAttribute, &childrenValue);
+    if (childrenError != kAXErrorSuccess || !childrenValue ||
+        CFGetTypeID(childrenValue) != CFArrayGetTypeID()) {
+        if (childrenValue) CFRelease(childrenValue);
+        return NO;
+    }
+
+    NSArray *children = (__bridge_transfer NSArray *)childrenValue;
+    NSMutableArray *childRoles = [NSMutableArray arrayWithCapacity:children.count];
+    for (id child in children) {
+        if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return NO;
+        if (collector &&
+            ![collector mayStartReadAtTime:CFAbsoluteTimeGetCurrent() deadline:deadline]) return NO;
+
+        CFTypeRef roleValue = NULL;
+        AXError roleError = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)child,
+                                                           kAXRoleAttribute,
+                                                           &roleValue);
+        if (roleError != kAXErrorSuccess || !roleValue ||
+            CFGetTypeID(roleValue) != CFStringGetTypeID()) {
+            if (roleValue) CFRelease(roleValue);
+            return NO;
+        }
+        [childRoles addObject:(__bridge_transfer NSString *)roleValue];
+    }
+    return CascadeChildRolesAreMenuOnly(childRoles);
+}
 
 AXError CascadeCopyWindowSnapshot(AXUIElementRef element,
                                   NSArray<NSString *> *attributes,

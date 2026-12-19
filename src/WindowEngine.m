@@ -344,8 +344,10 @@ static NSArray<CascadeWindowOwner *> *windowOwnersFromCGWindows(NSArray *cgWindo
             }
             if (!snapshot) continue;
 
-            if ([snapshot.subrole isEqualToString:@"AXStandardWindow"] && !snapshot.minimized &&
-                snapshot.size.width > 100 && snapshot.size.height > 100) {
+            BOOL candidate = CascadeWindowSnapshotQualifiesForCascade(snapshot, NO);
+            BOOL isMenuHost = candidate && snapshot.title.length == 0 &&
+                              CascadeWindowHasOnlyMenuChildren(win, collector, readDeadline);
+            if (CascadeWindowSnapshotQualifiesForCascade(snapshot, isMenuHost)) {
                 CascadeWindow *cw = [[CascadeWindow alloc] init];
                 cw.appName = appName;
                 cw.title = snapshot.title;

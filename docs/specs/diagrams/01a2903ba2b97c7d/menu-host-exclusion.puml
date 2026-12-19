@@ -1,0 +1,48 @@
+@startuml menu-host-exclusion
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+
+title Excluding an Accessibility menu-host window
+
+start
+:Read the five-field window snapshot;
+if (AXStandardWindow
+and not minimized
+and width, height > 100?) then (yes)
+  if (title is empty?) then (yes)
+    if (collector budget allows
+        a child probe?) then (yes)
+      :Read kAXChildren;
+      if (children are non-empty?) then (yes)
+        :Read AXRole for each child\n(checking the budget before each call);
+        if (every child role is AXMenu?) then (yes)
+          :Exclude the menu host;
+          stop
+        endif
+        :Include the window;
+        stop
+      endif
+      :Include the window;
+      stop
+    else (no)
+      :Preserve existing result: include;
+      stop
+    endif
+  else (no)
+    :Include the window;
+    stop
+  endif
+else (no)
+  :Skip the window;
+  stop
+endif
+
+note right
+  Only untitled qualifying windows pay
+  the extra child probe. A failed child
+  read or an exhausted budget never
+  turns a window into a menu host.
+end note
+
+@enduml

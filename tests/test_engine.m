@@ -584,6 +584,79 @@ static void testSizeReadBackDecision(void) {
     printf("  [PASS] Size read-back runs only after a size write is attempted.\n");
 }
 
+static void testMenuHostWindowExclusion(void) {
+    printf("Running testMenuHostWindowExclusion...\n");
+
+    NSArray<NSString *> *attributes = CascadeWindowSnapshotAttributeNames();
+    NSArray *telegramMenuValues = @[
+        @"AXStandardWindow",
+        (__bridge id)kCFBooleanFalse,
+        @"",
+        makeAXPointValue(CGPointMake(1392, 1513)),
+        makeAXSizeValue(CGSizeMake(1512, 982))
+    ];
+    CascadeWindowSnapshot *telegramMenu =
+        [CascadeWindowSnapshot snapshotWithBatchValues:telegramMenuValues forAttributes:attributes];
+
+    // The menu host is a standard-sized AXStandardWindow; only its AXMenu-only
+    // children distinguish it from an ordinary untitled window.
+    assert(CascadeWindowSnapshotQualifiesForCascade(telegramMenu, NO));
+    assert(!CascadeWindowSnapshotQualifiesForCascade(telegramMenu, YES));
+    assert(CascadeChildRolesAreMenuOnly(@[@"AXMenu"]));
+    assert(CascadeChildRolesAreMenuOnly(@[@"AXMenu", @"AXMenu"]));
+    assert(!CascadeChildRolesAreMenuOnly(@[]));
+    assert(!CascadeChildRolesAreMenuOnly(@[@"AXMenu", @"AXGroup"]));
+    assert(!CascadeChildRolesAreMenuOnly(@[@"AXButton"]));
+    assert(!CascadeChildRolesAreMenuOnly(@[(id)kCFBooleanTrue]));
+
+    NSArray *titledValues = @[
+        @"AXStandardWindow",
+        (__bridge id)kCFBooleanFalse,
+        @"Telegram @ Soona",
+        makeAXPointValue(CGPointMake(1392, 1513)),
+        makeAXSizeValue(CGSizeMake(1472, 909))
+    ];
+    CascadeWindowSnapshot *titled =
+        [CascadeWindowSnapshot snapshotWithBatchValues:titledValues forAttributes:attributes];
+    assert(CascadeWindowSnapshotQualifiesForCascade(titled, NO));
+
+    NSArray *minimizedValues = @[
+        @"AXStandardWindow",
+        (__bridge id)kCFBooleanTrue,
+        @"Telegram @ Soona",
+        makeAXPointValue(CGPointMake(0, 0)),
+        makeAXSizeValue(CGSizeMake(800, 600))
+    ];
+    CascadeWindowSnapshot *minimized =
+        [CascadeWindowSnapshot snapshotWithBatchValues:minimizedValues forAttributes:attributes];
+    assert(!CascadeWindowSnapshotQualifiesForCascade(minimized, NO));
+
+    NSArray *smallValues = @[
+        @"AXStandardWindow",
+        (__bridge id)kCFBooleanFalse,
+        @"Small Window",
+        makeAXPointValue(CGPointMake(0, 0)),
+        makeAXSizeValue(CGSizeMake(100, 600))
+    ];
+    CascadeWindowSnapshot *small =
+        [CascadeWindowSnapshot snapshotWithBatchValues:smallValues forAttributes:attributes];
+    assert(!CascadeWindowSnapshotQualifiesForCascade(small, NO));
+
+    NSArray *dialogValues = @[
+        @"AXDialog",
+        (__bridge id)kCFBooleanFalse,
+        @"Dialog",
+        makeAXPointValue(CGPointMake(0, 0)),
+        makeAXSizeValue(CGSizeMake(800, 600))
+    ];
+    CascadeWindowSnapshot *dialog =
+        [CascadeWindowSnapshot snapshotWithBatchValues:dialogValues forAttributes:attributes];
+    assert(!CascadeWindowSnapshotQualifiesForCascade(dialog, NO));
+    assert(!CascadeWindowSnapshotQualifiesForCascade(nil, NO));
+
+    printf("  [PASS] Menu-only AXMenu host surfaces are excluded without dropping untitled windows.\n");
+}
+
 // The helper only needs a non-nil AXUIElementRef to decide whether a window can be
 // written. Use a real CF object as an opaque non-nil token; it is never passed to AX.
 static AXUIElementRef makeNonNilAXRefToken(void) {
@@ -1080,6 +1153,7 @@ int main(int argc, const char * argv[]) {
         testOrderPreservationOnResize(); testPreferredAppOrderSorting();
         testPreferencesPersistence(); testAccessibilityDiagnostics();
         testPositionWriteDecision(); testWindowSnapshotBatchParsing();
+        testMenuHostWindowExclusion();
         testSizeReadBackDecision(); testWindowLaneGrouping();
         testWindowLaneWriteDecision(); testEnhancedUserInterfaceGuardDecision();
         testAccessibilityReadBudgetPredicate();
