@@ -79,8 +79,11 @@ $(BUILD_DIR)/.dir:
 	@touch $@
 
 # Objects
-$(BUILD_DIR)/WindowEngine.o: src/WindowEngine.m src/WindowEngine.h | $(BUILD_DIR)/.dir
+$(BUILD_DIR)/WindowEngine.o: src/WindowEngine.m src/WindowEngine.h src/WindowAccessibility.h | $(BUILD_DIR)/.dir
 	$(CC) $(CFLAGS) -c src/WindowEngine.m -o $@
+
+$(BUILD_DIR)/WindowAccessibility.o: src/WindowAccessibility.m src/WindowAccessibility.h | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) -c src/WindowAccessibility.m -o $@
 
 $(BUILD_DIR)/ScreenManager.o: src/ScreenManager.m src/ScreenManager.h | $(BUILD_DIR)/.dir
 	$(CC) $(CFLAGS) -c src/ScreenManager.m -o $@
@@ -110,34 +113,34 @@ $(BUILD_DIR)/SelectionOverlayController.o: src/SelectionOverlayController.m src/
 	$(CC) $(CFLAGS) -c src/SelectionOverlayController.m -o $@
 
 # CLI binary
-$(BUILD_DIR)/cascade: src/main_cli.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o $(wildcard VERSION) | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) src/main_cli.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o -o $@
+$(BUILD_DIR)/cascade: src/main_cli.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o $(wildcard VERSION) | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) src/main_cli.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o -o $@
 	codesign --force -s "$(SIGNING_IDENTITY)" $@
 
 # Test binaries
-$(BUILD_DIR)/test_engine: tests/test_engine.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_engine.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o -o $@
+$(BUILD_DIR)/test_engine: tests/test_engine.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_engine.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o -o $@
 
-$(BUILD_DIR)/test_quad_edge: tests/test_quad_edge.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_quad_edge.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o -o $@
+$(BUILD_DIR)/test_quad_edge: tests/test_quad_edge.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_quad_edge.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o -o $@
 
 $(BUILD_DIR)/test_login: tests/test_login.m $(BUILD_DIR)/LoginItemManager.o | $(BUILD_DIR)/.dir
 	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_login.m $(BUILD_DIR)/LoginItemManager.o -o $@
 
-$(BUILD_DIR)/test_watcher: tests/test_watcher.m $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_watcher.m $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o -o $@
+$(BUILD_DIR)/test_watcher: tests/test_watcher.m $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_watcher.m $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o -o $@
 
-$(BUILD_DIR)/test_app_order: tests/test_app_order.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_app_order.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o -o $@
+$(BUILD_DIR)/test_app_order: tests/test_app_order.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_app_order.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o -o $@
 
-$(BUILD_DIR)/test_screen_manager: tests/test_screen_manager.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/WindowEngine.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_screen_manager.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/WindowEngine.o -o $@
+$(BUILD_DIR)/test_screen_manager: tests/test_screen_manager.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_screen_manager.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o -o $@
 
-$(BUILD_DIR)/test_settings: tests/test_settings.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/UpdateChecker.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_settings.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/UpdateChecker.o -o $@
+$(BUILD_DIR)/test_settings: tests/test_settings.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/UpdateChecker.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_settings.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/UpdateChecker.o -o $@
 
-$(BUILD_DIR)/test_ignore: tests/test_ignore.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_ignore.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o -o $@
+$(BUILD_DIR)/test_ignore: tests/test_ignore.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_ignore.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/UpdateChecker.o -o $@
 
 $(BUILD_DIR)/test_icon_generator: tests/test_icon_generator.m resources/AppIcon.iconset | $(BUILD_DIR)/.dir
 	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_icon_generator.m -o $@
@@ -148,8 +151,8 @@ $(BUILD_DIR)/test_signing: tests/test_signing.m $(BUILD_DIR)/Cascade.app | $(BUI
 $(BUILD_DIR)/test_update_checker: tests/test_update_checker.m $(BUILD_DIR)/UpdateChecker.o | $(BUILD_DIR)/.dir
 	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_update_checker.m $(BUILD_DIR)/UpdateChecker.o -o $@
 
-$(BUILD_DIR)/test_fractal: tests/test_fractal.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
-	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_fractal.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o -o $@
+$(BUILD_DIR)/test_fractal: tests/test_fractal.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o | $(BUILD_DIR)/.dir
+	$(CC) $(CFLAGS) $(LDFLAGS) tests/test_fractal.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o -o $@
 
 test: build icon $(BUILD_DIR)/test_engine $(BUILD_DIR)/test_quad_edge $(BUILD_DIR)/test_login $(BUILD_DIR)/test_watcher $(BUILD_DIR)/test_app_order $(BUILD_DIR)/test_screen_manager $(BUILD_DIR)/test_settings $(BUILD_DIR)/test_ignore $(BUILD_DIR)/test_icon_generator $(BUILD_DIR)/test_signing $(BUILD_DIR)/test_update_checker $(BUILD_DIR)/test_fractal
 	./$(BUILD_DIR)/test_engine
@@ -186,10 +189,10 @@ reset-permissions:
 	@echo "Reset Accessibility permissions for com.brunobrise.cascade in TCC database."
 
 # Status Bar App Bundle
-$(BUILD_DIR)/Cascade.app: src/main_bar.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/UpdateChecker.o $(BUILD_DIR)/SelectionOverlayController.o resources/Info.plist resources/AppIcon.icns $(wildcard VERSION) | $(BUILD_DIR)/.dir
+$(BUILD_DIR)/Cascade.app: src/main_bar.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/UpdateChecker.o $(BUILD_DIR)/SelectionOverlayController.o resources/Info.plist resources/AppIcon.icns $(wildcard VERSION) | $(BUILD_DIR)/.dir
 	mkdir -p $(BUILD_DIR)/Cascade.app/Contents/MacOS
 	mkdir -p $(BUILD_DIR)/Cascade.app/Contents/Resources
-	$(CC) $(CFLAGS) $(LDFLAGS) src/main_bar.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/UpdateChecker.o $(BUILD_DIR)/SelectionOverlayController.o -o $(BUILD_DIR)/Cascade.app/Contents/MacOS/Cascade
+	$(CC) $(CFLAGS) $(LDFLAGS) src/main_bar.m $(BUILD_DIR)/WindowLayoutGeometry.o $(BUILD_DIR)/WindowEngine.o $(BUILD_DIR)/WindowAccessibility.o $(BUILD_DIR)/ScreenManager.o $(BUILD_DIR)/LoginItemManager.o $(BUILD_DIR)/WindowWatcher.o $(BUILD_DIR)/AppOrderWindowController.o $(BUILD_DIR)/IgnoreListWindowController.o $(BUILD_DIR)/SettingsWindowController.o $(BUILD_DIR)/UpdateChecker.o $(BUILD_DIR)/SelectionOverlayController.o -o $(BUILD_DIR)/Cascade.app/Contents/MacOS/Cascade
 	cp resources/Info.plist $(BUILD_DIR)/Cascade.app/Contents/Info.plist
 	/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(VERSION)" $(BUILD_DIR)/Cascade.app/Contents/Info.plist 2>/dev/null || true
 	cp resources/AppIcon.icns $(BUILD_DIR)/Cascade.app/Contents/Resources/AppIcon.icns

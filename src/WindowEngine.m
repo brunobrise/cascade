@@ -1,7 +1,16 @@
 #import "WindowEngine.h"
 #import "ScreenManager.h"
 #import "WindowLayoutGeometry.h"
+#import "WindowAccessibility.h"
 #import <stdatomic.h>
+
+@interface CascadeEngine (AccessibilityReadBudget)
++ (NSArray<CascadeWindow *> *)windowsForProcess:(pid_t)pid
+                                         appName:(NSString *)appName
+                                          zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank
+                                       collector:(CascadeAccessibilityCollector *)collector
+                                        deadline:(CFTimeInterval)readDeadline;
+@end
 
 @implementation CascadeWindow
 - (void)dealloc {
@@ -221,12 +230,13 @@ static NSArray<CascadeWindowOwner *> *windowOwnersFromCGWindows(NSArray *cgWindo
     // traffic can proceed independently. Fanning out per app collapses the serial
     // ~25 ms per-process handshake into one round; fanning out per window does not
     // help, because an app serialises its own accessibility requests.
-    NSMutableArray *slots = [NSMutableArray arrayWithCapacity:apps.count];
-    for (NSUInteger i = 0; i < apps.count; i++) [slots addObject:[NSNull null]];
-
+    CascadeAccessibilityCollector *collector =
+        [[CascadeAccessibilityCollector alloc] initWithSlotCount:apps.count];
     dispatch_group_t group = dispatch_group_create();
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     pid_t ownPid = getpid();
+    dispatch_time_t joinDeadline = dispatch_time(DISPATCH_TIME_NOW,
+        (int64_t)(CascadeAccessibilityCollectorJoinTimeout * (CFTimeInterval)NSEC_PER_SEC));
 
     for (NSUInteger i = 0; i < apps.count; i++) {
         NSRunningApplication *app = apps[i];
@@ -235,24 +245,26 @@ static NSArray<CascadeWindowOwner *> *windowOwnersFromCGWindows(NSArray *cgWindo
             if (skipOwnProcess) continue;
             // Accessibility reads on our own windows run inline through AppKit, which
             // is main-thread only, so they must not be dispatched to a worker queue.
-            slots[i] = [self windowsForProcess:pid appName:app.localizedName ?: @"" zRanks:pidToZRank];
+            NSArray<CascadeWindow *> *found = [self windowsForProcess:pid
+                                                               appName:app.localizedName ?: @""
+                                                                zRanks:pidToZRank];
+            [collector publishWindows:found inSlot:i];
             continue;
         }
         dispatch_group_async(group, queue, ^{
-            NSArray<CascadeWindow *> *found = [CascadeEngine windowsForProcess:pid
-                                                                      appName:app.localizedName ?: @""
-                                                                       zRanks:pidToZRank];
-            @synchronized (slots) { slots[i] = found; }
+            CFTimeInterval readDeadline =
+                CFAbsoluteTimeGetCurrent() + CascadeAccessibilityApplicationReadBudget;
+            NSArray<CascadeWindow *> *found =
+                [CascadeEngine windowsForProcess:pid
+                                          appName:app.localizedName ?: @""
+                                           zRanks:pidToZRank
+                                        collector:collector
+                                         deadline:readDeadline];
+            [collector publishWindows:found inSlot:i];
         });
     }
-    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
-
-    NSMutableArray<CascadeWindow *> *result = [NSMutableArray array];
-    for (id slot in slots) {
-        if (slot == [NSNull null]) continue;
-        [result addObjectsFromArray:slot];
-    }
-    return result;
+    BOOL timedOut = dispatch_group_wait(group, joinDeadline) != 0;
+    return timedOut ? [collector abandonAndSnapshot] : [collector finish];
 }
 
 // Bounds how long a single wedged application can stall a cascade. The timeout is a
@@ -286,47 +298,68 @@ static NSArray<CascadeWindowOwner *> *windowOwnersFromCGWindows(NSArray *cgWindo
 + (NSArray<CascadeWindow *> *)windowsForProcess:(pid_t)pid
                                         appName:(NSString *)appName
                                          zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank {
+    return [self windowsForProcess:pid appName:appName zRanks:pidToZRank collector:nil deadline:0.0];
+}
+
++ (NSArray<CascadeWindow *> *)windowsForProcess:(pid_t)pid
+                                         appName:(NSString *)appName
+                                          zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank
+                                       collector:(CascadeAccessibilityCollector *)collector
+                                        deadline:(CFTimeInterval)readDeadline {
+    if (collector &&
+        ![collector mayStartReadAtTime:CFAbsoluteTimeGetCurrent() deadline:readDeadline]) {
+        return @[];
+    }
+
     [self configureAccessibilityTimeout];
 
     AXUIElementRef appRef = AXUIElementCreateApplication(pid);
     if (!appRef) return @[];
+    if (collector &&
+        ![collector mayStartReadAtTime:CFAbsoluteTimeGetCurrent() deadline:readDeadline]) {
+        CFRelease(appRef);
+        return @[];
+    }
 
     NSMutableArray<CascadeWindow *> *found = [NSMutableArray array];
     CFTypeRef winsRef = NULL;
     if (AXUIElementCopyAttributeValue(appRef, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess && winsRef) {
-        NSArray *appWins = (NSArray *)CFBridgingRelease(winsRef);
+        NSArray *appWins = (__bridge_transfer NSArray *)winsRef;
+        winsRef = NULL;
+        NSArray<NSString *> *attributes = CascadeWindowSnapshotAttributeNames();
         NSUInteger winIdx = 0;
         for (id winObj in appWins) {
+            if (collector &&
+                ![collector mayStartReadAtTime:CFAbsoluteTimeGetCurrent() deadline:readDeadline]) break;
             AXUIElementRef win = (__bridge AXUIElementRef)winObj;
 
-            CFTypeRef subroleRef = NULL, minRef = NULL, titleRef = NULL, posRef = NULL, szRef = NULL;
-            AXUIElementCopyAttributeValue(win, kAXSubroleAttribute, &subroleRef);
-            AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute, &minRef);
-            AXUIElementCopyAttributeValue(win, kAXTitleAttribute, &titleRef);
-            AXUIElementCopyAttributeValue(win, kAXPositionAttribute, &posRef);
-            AXUIElementCopyAttributeValue(win, kAXSizeAttribute, &szRef);
+            CascadeWindowSnapshot *snapshot = nil;
+            AXError batchError = CascadeCopyWindowSnapshot(win, attributes, &snapshot);
+            if (batchError == kAXErrorInvalidUIElement) continue;
+            if (batchError != kAXErrorSuccess) {
+                BOOL completed = NO;
+                snapshot = CascadeReadWindowSnapshotIndividually(win, attributes, collector,
+                                                                 readDeadline, &completed);
+                if (!completed) break;
+            }
+            if (!snapshot) continue;
 
-            NSString *subrole = subroleRef ? (NSString *)CFBridgingRelease(subroleRef) : @"";
-            BOOL isMin = minRef ? CFBooleanGetValue((CFBooleanRef)minRef) : NO;
-            if (minRef) CFRelease(minRef);
-            CGPoint curPos = CGPointZero; CGSize curSize = CGSizeZero;
-            if (posRef) { AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &curPos); CFRelease(posRef); }
-            if (szRef) { AXValueGetValue((AXValueRef)szRef, kAXValueTypeCGSize, &curSize); CFRelease(szRef); }
-            NSString *title = titleRef ? (NSString *)CFBridgingRelease(titleRef) : @"";
-
-            if ([subrole isEqualToString:@"AXStandardWindow"] && !isMin && curSize.width > 100 && curSize.height > 100) {
+            if ([snapshot.subrole isEqualToString:@"AXStandardWindow"] && !snapshot.minimized &&
+                snapshot.size.width > 100 && snapshot.size.height > 100) {
                 CascadeWindow *cw = [[CascadeWindow alloc] init];
                 cw.appName = appName;
-                cw.title = title;
+                cw.title = snapshot.title;
                 cw.pid = pid;
                 cw.axRef = (AXUIElementRef)CFRetain(win);
-                cw.currentFrame = CGRectMake(curPos.x, curPos.y, curSize.width, curSize.height);
+                cw.currentFrame = CGRectMake(snapshot.position.x, snapshot.position.y,
+                                             snapshot.size.width, snapshot.size.height);
                 NSInteger baseRank = [pidToZRank[@(pid)] integerValue] ?: 999;
                 cw.zRank = baseRank * 1000 + (winIdx++);
                 [found addObject:cw];
             }
         }
     }
+    if (winsRef) CFRelease(winsRef);
     CFRelease(appRef);
     return found;
 }
@@ -702,16 +735,18 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
         }
 
         CGSize actSize = t.size;
-        CFTypeRef actRef = NULL;
-        if (AXUIElementCopyAttributeValue(cw.axRef, kAXSizeAttribute, &actRef) == kAXErrorSuccess && actRef) {
-            if (CFGetTypeID(actRef) == AXValueGetTypeID()) {
-                CGSize readSz = CGSizeZero; AXValueGetValue((AXValueRef)actRef, kAXValueTypeCGSize, &readSz);
-                if ((readSz.width > t.size.width + 1.0 || readSz.height > t.size.height + 1.0) &&
-                    (readSz.width < usable.size.width || readSz.height < usable.size.height)) {
-                    actSize = readSz;
+        if (CascadeShouldReadBackSizeAfterSizeWrite(szDiff)) {
+            CFTypeRef actRef = NULL;
+            if (AXUIElementCopyAttributeValue(cw.axRef, kAXSizeAttribute, &actRef) == kAXErrorSuccess && actRef) {
+                if (CFGetTypeID(actRef) == AXValueGetTypeID()) {
+                    CGSize readSz = CGSizeZero; AXValueGetValue((AXValueRef)actRef, kAXValueTypeCGSize, &readSz);
+                    if ((readSz.width > t.size.width + 1.0 || readSz.height > t.size.height + 1.0) &&
+                        (readSz.width < usable.size.width || readSz.height < usable.size.height)) {
+                        actSize = readSz;
+                    }
                 }
+                CFRelease(actRef);
             }
-            CFRelease(actRef);
         }
 
         CGRect finalFrame = [self clampedFrameForTargetFrame:t actualSize:actSize usableFrame:usable];
@@ -779,23 +814,29 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
     CascadeWindow *cw = nil;
     CFTypeRef winRef = NULL;
     if (AXUIElementCopyAttributeValue(appRef, kAXFocusedWindowAttribute, &winRef) == kAXErrorSuccess && winRef) {
-        CFTypeRef posRef = NULL, szRef = NULL, titleRef = NULL;
-        AXUIElementCopyAttributeValue((AXUIElementRef)winRef, kAXPositionAttribute, &posRef);
-        AXUIElementCopyAttributeValue((AXUIElementRef)winRef, kAXSizeAttribute, &szRef);
-        AXUIElementCopyAttributeValue((AXUIElementRef)winRef, kAXTitleAttribute, &titleRef);
-        CGPoint curPos = CGPointZero; CGSize curSize = CGSizeZero;
-        if (posRef) { AXValueGetValue((AXValueRef)posRef, kAXValueTypeCGPoint, &curPos); CFRelease(posRef); }
-        if (szRef) { AXValueGetValue((AXValueRef)szRef, kAXValueTypeCGSize, &curSize); CFRelease(szRef); }
-        NSString *title = titleRef ? (NSString *)CFBridgingRelease(titleRef) : @"";
-
-        cw = [[CascadeWindow alloc] init];
-        cw.appName = frontApp.localizedName ?: @"";
-        cw.title = title;
-        cw.pid = pid;
-        cw.axRef = (AXUIElementRef)winRef;
-        cw.currentFrame = CGRectMake(curPos.x, curPos.y, curSize.width, curSize.height);
-        cw.zRank = 0;
+        NSArray<NSString *> *attributes = CascadeFocusedWindowSnapshotAttributeNames();
+        CascadeWindowSnapshot *snapshot = nil;
+        AXError batchError = CascadeCopyWindowSnapshot((AXUIElementRef)winRef, attributes, &snapshot);
+        if (batchError == kAXErrorInvalidUIElement) {
+            // The focused element was already returned, so keep its old failed-read defaults.
+            snapshot = [CascadeWindowSnapshot snapshotWithBatchValues:@[] forAttributes:attributes];
+        } else if (batchError != kAXErrorSuccess) {
+            snapshot = CascadeReadWindowSnapshotIndividually((AXUIElementRef)winRef, attributes,
+                                                             nil, 0.0, NULL);
+        }
+        if (snapshot) {
+            cw = [[CascadeWindow alloc] init];
+            cw.appName = frontApp.localizedName ?: @"";
+            cw.title = snapshot.title;
+            cw.pid = pid;
+            cw.axRef = (AXUIElementRef)winRef;
+            winRef = NULL;
+            cw.currentFrame = CGRectMake(snapshot.position.x, snapshot.position.y,
+                                         snapshot.size.width, snapshot.size.height);
+            cw.zRank = 0;
+        }
     }
+    if (winRef) CFRelease(winRef);
     CFRelease(appRef);
 
     if (!cw) {

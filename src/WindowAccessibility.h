@@ -1,0 +1,63 @@
+#import <Foundation/Foundation.h>
+#import <ApplicationServices/ApplicationServices.h>
+
+@class CascadeWindow;
+@class CascadeAccessibilityCollector;
+
+// Per-application task budget and collector join bound, in seconds.
+FOUNDATION_EXPORT const CFTimeInterval CascadeAccessibilityApplicationReadBudget;
+FOUNDATION_EXPORT const CFTimeInterval CascadeAccessibilityCollectorJoinTimeout;
+
+// True only while the caller's read deadline has not passed and the collector has
+// not been abandoned (or finished). The deadline is exclusive.
+FOUNDATION_EXPORT BOOL CascadeAccessibilityReadAllowed(CFTimeInterval now,
+                                                       CFTimeInterval deadline,
+                                                       BOOL abandoned);
+
+// A size read-back only observes the result of a size write.
+FOUNDATION_EXPORT BOOL CascadeShouldReadBackSizeAfterSizeWrite(BOOL sizeChanged);
+
+// Fixed, ordered attribute arrays used by the batch requests. Window snapshots use
+// [subrole, minimized, title, position, size]; focused-window snapshots use
+// [title, position, size].
+FOUNDATION_EXPORT NSArray<NSString *> *CascadeWindowSnapshotAttributeNames(void);
+FOUNDATION_EXPORT NSArray<NSString *> *CascadeFocusedWindowSnapshotAttributeNames(void);
+
+// Immutable, validated view of one window's snapshot. A missing, CFNull, AXError,
+// malformed, or truncated field takes the same default as a failed individual read.
+@interface CascadeWindowSnapshot : NSObject
+@property (nonatomic, copy, readonly) NSString *subrole;
+@property (nonatomic, assign, readonly, getter=isMinimized) BOOL minimized;
+@property (nonatomic, copy, readonly) NSString *title;
+@property (nonatomic, assign, readonly) CGPoint position;
+@property (nonatomic, assign, readonly) CGSize size;
+
++ (instancetype)snapshotWithBatchValues:(NSArray *)values
+                           forAttributes:(NSArray<NSString *> *)attributes;
+@end
+
+// Performs AXUIElementCopyMultipleAttributeValues with options = 0 and parses a
+// successful positional response. A batch error is returned for the caller to handle.
+FOUNDATION_EXPORT AXError CascadeCopyWindowSnapshot(AXUIElementRef element,
+                                                    NSArray<NSString *> *attributes,
+                                                    CascadeWindowSnapshot **outSnapshot);
+
+// Repeats the requested attribute reads one at a time, checking the shared collector
+// before every call. Sets *completed to NO if the budget or abandonment denies a read.
+FOUNDATION_EXPORT CascadeWindowSnapshot *CascadeReadWindowSnapshotIndividually(
+    AXUIElementRef element,
+    NSArray<NSString *> *attributes,
+    CascadeAccessibilityCollector *collector,
+    CFTimeInterval deadline,
+    BOOL *completed);
+
+// Lock-protected slot collector shared by production application tasks and by tests
+// that simulate finishers. Slots are combined in application (slot) order.
+@interface CascadeAccessibilityCollector : NSObject
+- (instancetype)initWithSlotCount:(NSUInteger)slotCount;
+- (BOOL)mayStartReadAtTime:(CFTimeInterval)now deadline:(CFTimeInterval)deadline;
+- (BOOL)publishWindows:(NSArray<CascadeWindow *> *)windows inSlot:(NSUInteger)slot;
+- (NSArray<CascadeWindow *> *)finish;
+- (NSArray<CascadeWindow *> *)abandonAndSnapshot;
+- (BOOL)isAbandoned;
+@end

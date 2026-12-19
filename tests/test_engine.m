@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <assert.h>
 #import "../src/WindowEngine.h"
+#import "../src/WindowAccessibility.h"
 
 // Helper to construct mock CascadeWindow
 static CascadeWindow *makeMockWindow(NSString *name, CGFloat x, CGFloat y, CGFloat w, CGFloat h, NSInteger zRank) {
@@ -356,6 +357,298 @@ static void testPositionWriteDecision(void) {
     printf("  [PASS] Position re-write is skipped for move-only windows and kept for resizes.\n");
 }
 
+static id makeAXPointValue(CGPoint point) {
+    AXValueRef value = AXValueCreate(kAXValueTypeCGPoint, &point);
+    assert(value != NULL);
+    return CFBridgingRelease(value);
+}
+
+static id makeAXSizeValue(CGSize size) {
+    AXValueRef value = AXValueCreate(kAXValueTypeCGSize, &size);
+    assert(value != NULL);
+    return CFBridgingRelease(value);
+}
+
+static id makeAXErrorValue(AXError error) {
+    AXValueRef value = AXValueCreate(kAXValueTypeAXError, &error);
+    assert(value != NULL);
+    return CFBridgingRelease(value);
+}
+
+static void assertWindowSnapshotDefaults(CascadeWindowSnapshot *snapshot) {
+    assert([snapshot.subrole isEqualToString:@""]);
+    assert(!snapshot.minimized);
+    assert([snapshot.title isEqualToString:@""]);
+    assert(snapshot.position.x == 0 && snapshot.position.y == 0);
+    assert(snapshot.size.width == 0 && snapshot.size.height == 0);
+}
+
+// Batch responses are positional, but the parser keys fields by the requested attribute
+// name so the five-field enumeration and three-field focused-window requests both work.
+static void testWindowSnapshotBatchParsing(void) {
+    printf("Running testWindowSnapshotBatchParsing...\n");
+
+    NSArray<NSString *> *attributes = CascadeWindowSnapshotAttributeNames();
+    assert(attributes.count == 5);
+    assert([attributes[0] isEqualToString:(__bridge NSString *)kAXSubroleAttribute]);
+    assert([attributes[1] isEqualToString:(__bridge NSString *)kAXMinimizedAttribute]);
+    assert([attributes[2] isEqualToString:(__bridge NSString *)kAXTitleAttribute]);
+    assert([attributes[3] isEqualToString:(__bridge NSString *)kAXPositionAttribute]);
+    assert([attributes[4] isEqualToString:(__bridge NSString *)kAXSizeAttribute]);
+
+    NSArray *validValues = @[
+        @"AXStandardWindow",
+        (__bridge id)kCFBooleanTrue,
+        @"Window Title",
+        makeAXPointValue(CGPointMake(12, 34)),
+        makeAXSizeValue(CGSizeMake(640, 480))
+    ];
+    CascadeWindowSnapshot *snapshot =
+        [CascadeWindowSnapshot snapshotWithBatchValues:validValues forAttributes:attributes];
+    assert([snapshot.subrole isEqualToString:@"AXStandardWindow"]);
+    assert(snapshot.minimized);
+    assert([snapshot.title isEqualToString:@"Window Title"]);
+    assert(snapshot.position.x == 12 && snapshot.position.y == 34);
+    assert(snapshot.size.width == 640 && snapshot.size.height == 480);
+
+    NSArray<NSString *> *focusedAttributes = CascadeFocusedWindowSnapshotAttributeNames();
+    assert(focusedAttributes.count == 3);
+    assert([focusedAttributes[0] isEqualToString:(__bridge NSString *)kAXTitleAttribute]);
+    assert([focusedAttributes[1] isEqualToString:(__bridge NSString *)kAXPositionAttribute]);
+    assert([focusedAttributes[2] isEqualToString:(__bridge NSString *)kAXSizeAttribute]);
+
+    NSArray *focusedValues = @[
+        @"Focused Window",
+        makeAXPointValue(CGPointMake(-20, 45)),
+        makeAXSizeValue(CGSizeMake(800, 600))
+    ];
+    CascadeWindowSnapshot *focused =
+        [CascadeWindowSnapshot snapshotWithBatchValues:focusedValues forAttributes:focusedAttributes];
+    assert([focused.subrole isEqualToString:@""]);
+    assert(!focused.minimized);
+    assert([focused.title isEqualToString:@"Focused Window"]);
+    assert(focused.position.x == -20 && focused.position.y == 45);
+    assert(focused.size.width == 800 && focused.size.height == 600);
+
+    for (NSUInteger index = 0; index < focusedValues.count; index++) {
+        NSMutableArray *nullValues = [focusedValues mutableCopy];
+        nullValues[index] = (__bridge id)kCFNull;
+        CascadeWindowSnapshot *nullFocused =
+            [CascadeWindowSnapshot snapshotWithBatchValues:nullValues forAttributes:focusedAttributes];
+        if (index == 0) assert([nullFocused.title isEqualToString:@""]);
+        if (index == 1) assert(nullFocused.position.x == 0 && nullFocused.position.y == 0);
+        if (index == 2) assert(nullFocused.size.width == 0 && nullFocused.size.height == 0);
+
+        NSMutableArray *errorValues = [focusedValues mutableCopy];
+        errorValues[index] = makeAXErrorValue(kAXErrorNoValue);
+        CascadeWindowSnapshot *errorFocused =
+            [CascadeWindowSnapshot snapshotWithBatchValues:errorValues forAttributes:focusedAttributes];
+        if (index == 0) assert([errorFocused.title isEqualToString:@""]);
+        if (index == 1) assert(errorFocused.position.x == 0 && errorFocused.position.y == 0);
+        if (index == 2) assert(errorFocused.size.width == 0 && errorFocused.size.height == 0);
+    }
+
+    // CFNull and an AXValue carrying AXError are failed/missing fields, not values.
+    for (NSUInteger index = 0; index < validValues.count; index++) {
+        NSMutableArray *nullValues = [validValues mutableCopy];
+        nullValues[index] = (__bridge id)kCFNull;
+        CascadeWindowSnapshot *nullSnapshot =
+            [CascadeWindowSnapshot snapshotWithBatchValues:nullValues forAttributes:attributes];
+        if (index == 0) assert([nullSnapshot.subrole isEqualToString:@""]);
+        if (index == 0) assert([nullSnapshot.title isEqualToString:@"Window Title"]);
+        if (index == 1) assert(!nullSnapshot.minimized);
+        if (index == 2) assert([nullSnapshot.title isEqualToString:@""]);
+        if (index == 3) assert(nullSnapshot.position.x == 0 && nullSnapshot.position.y == 0);
+        if (index == 4) assert(nullSnapshot.size.width == 0 && nullSnapshot.size.height == 0);
+
+        NSMutableArray *errorValues = [validValues mutableCopy];
+        errorValues[index] = makeAXErrorValue(kAXErrorNoValue);
+        CascadeWindowSnapshot *errorSnapshot =
+            [CascadeWindowSnapshot snapshotWithBatchValues:errorValues forAttributes:attributes];
+        if (index == 0) assert([errorSnapshot.subrole isEqualToString:@""]);
+        if (index == 1) assert(!errorSnapshot.minimized);
+        if (index == 2) assert([errorSnapshot.title isEqualToString:@""]);
+        if (index == 3) assert(errorSnapshot.position.x == 0 && errorSnapshot.position.y == 0);
+        if (index == 4) assert(errorSnapshot.size.width == 0 && errorSnapshot.size.height == 0);
+    }
+
+    // The individual fallback fills unread positions with [NSNull null], not kCFNull.
+    NSMutableArray *nsNullValues = [validValues mutableCopy];
+    nsNullValues[2] = [NSNull null];
+    nsNullValues[4] = [NSNull null];
+    CascadeWindowSnapshot *nsNullSnapshot =
+        [CascadeWindowSnapshot snapshotWithBatchValues:nsNullValues forAttributes:attributes];
+    assert([nsNullSnapshot.subrole isEqualToString:@"AXStandardWindow"]);
+    assert([nsNullSnapshot.title isEqualToString:@""]);
+    assert(nsNullSnapshot.position.x == 12 && nsNullSnapshot.position.y == 34);
+    assert(nsNullSnapshot.size.width == 0 && nsNullSnapshot.size.height == 0);
+
+    NSMutableArray *focusedNSNullValues = [focusedValues mutableCopy];
+    focusedNSNullValues[0] = [NSNull null];
+    focusedNSNullValues[1] = [NSNull null];
+    CascadeWindowSnapshot *focusedNSNull =
+        [CascadeWindowSnapshot snapshotWithBatchValues:focusedNSNullValues
+                                         forAttributes:focusedAttributes];
+    assert([focusedNSNull.title isEqualToString:@""]);
+    assert(focusedNSNull.position.x == 0 && focusedNSNull.position.y == 0);
+    assert(focusedNSNull.size.width == 800 && focusedNSNull.size.height == 600);
+
+    // Wrong CF types for each field are rejected before casting.
+    NSArray *wrongTypes = @[
+        @42,
+        @42,
+        (__bridge id)kCFBooleanTrue,
+        @"not a point",
+        @42
+    ];
+    for (NSUInteger index = 0; index < validValues.count; index++) {
+        NSMutableArray *badValues = [validValues mutableCopy];
+        badValues[index] = wrongTypes[index];
+        CascadeWindowSnapshot *badSnapshot =
+            [CascadeWindowSnapshot snapshotWithBatchValues:badValues forAttributes:attributes];
+        if (index == 0) assert([badSnapshot.subrole isEqualToString:@""]);
+        if (index == 1) assert(!badSnapshot.minimized);
+        if (index == 2) assert([badSnapshot.title isEqualToString:@""]);
+        if (index == 3) assert(badSnapshot.position.x == 0 && badSnapshot.position.y == 0);
+        if (index == 4) assert(badSnapshot.size.width == 0 && badSnapshot.size.height == 0);
+    }
+
+    NSArray *focusedWrongTypes = @[@42, @"not a point", @42];
+    for (NSUInteger index = 0; index < focusedValues.count; index++) {
+        NSMutableArray *badValues = [focusedValues mutableCopy];
+        badValues[index] = focusedWrongTypes[index];
+        CascadeWindowSnapshot *badFocused =
+            [CascadeWindowSnapshot snapshotWithBatchValues:badValues forAttributes:focusedAttributes];
+        if (index == 0) assert([badFocused.title isEqualToString:@""]);
+        if (index == 1) assert(badFocused.position.x == 0 && badFocused.position.y == 0);
+        if (index == 2) assert(badFocused.size.width == 0 && badFocused.size.height == 0);
+    }
+
+    // The opposite geometry AXValue subtype is malformed as well.
+    NSMutableArray *wrongPositionSubtype = [validValues mutableCopy];
+    wrongPositionSubtype[3] = makeAXSizeValue(CGSizeMake(10, 20));
+    CascadeWindowSnapshot *badPosition =
+        [CascadeWindowSnapshot snapshotWithBatchValues:wrongPositionSubtype forAttributes:attributes];
+    assert(badPosition.position.x == 0 && badPosition.position.y == 0);
+    assert(badPosition.size.width == 640 && badPosition.size.height == 480);
+
+    NSMutableArray *wrongSizeSubtype = [validValues mutableCopy];
+    wrongSizeSubtype[4] = makeAXPointValue(CGPointMake(10, 20));
+    CascadeWindowSnapshot *badSize =
+        [CascadeWindowSnapshot snapshotWithBatchValues:wrongSizeSubtype forAttributes:attributes];
+    assert(badSize.position.x == 12 && badSize.position.y == 34);
+    assert(badSize.size.width == 0 && badSize.size.height == 0);
+
+    NSMutableArray *wrongFocusedPositionSubtype = [focusedValues mutableCopy];
+    wrongFocusedPositionSubtype[1] = makeAXSizeValue(CGSizeMake(10, 20));
+    CascadeWindowSnapshot *badFocusedPosition =
+        [CascadeWindowSnapshot snapshotWithBatchValues:wrongFocusedPositionSubtype
+                                        forAttributes:focusedAttributes];
+    assert(badFocusedPosition.position.x == 0 && badFocusedPosition.position.y == 0);
+
+    NSMutableArray *wrongFocusedSizeSubtype = [focusedValues mutableCopy];
+    wrongFocusedSizeSubtype[2] = makeAXPointValue(CGPointMake(10, 20));
+    CascadeWindowSnapshot *badFocusedSize =
+        [CascadeWindowSnapshot snapshotWithBatchValues:wrongFocusedSizeSubtype
+                                        forAttributes:focusedAttributes];
+    assert(badFocusedSize.size.width == 0 && badFocusedSize.size.height == 0);
+
+    // A short positional array leaves the remaining fields at failed-read defaults.
+    CascadeWindowSnapshot *shortSnapshot =
+        [CascadeWindowSnapshot snapshotWithBatchValues:@[@"AXStandardWindow", (__bridge id)kCFBooleanFalse]
+                                         forAttributes:attributes];
+    assert([shortSnapshot.subrole isEqualToString:@"AXStandardWindow"]);
+    assert(!shortSnapshot.minimized);
+    assert([shortSnapshot.title isEqualToString:@""]);
+    assert(shortSnapshot.position.x == 0 && shortSnapshot.position.y == 0);
+    assert(shortSnapshot.size.width == 0 && shortSnapshot.size.height == 0);
+    assertWindowSnapshotDefaults([CascadeWindowSnapshot snapshotWithBatchValues:@[]
+                                                                 forAttributes:attributes]);
+
+    NSArray *shortFocusedValues = @[@"Only Title", makeAXPointValue(CGPointMake(7, 8))];
+    CascadeWindowSnapshot *shortFocused =
+        [CascadeWindowSnapshot snapshotWithBatchValues:shortFocusedValues forAttributes:focusedAttributes];
+    assert([shortFocused.title isEqualToString:@"Only Title"]);
+    assert(shortFocused.position.x == 7 && shortFocused.position.y == 8);
+    assert(shortFocused.size.width == 0 && shortFocused.size.height == 0);
+
+    printf("  [PASS] Batch snapshots validate positional fields and fall back to missing defaults.\n");
+}
+
+static void testSizeReadBackDecision(void) {
+    printf("Running testSizeReadBackDecision...\n");
+
+    assert(!CascadeShouldReadBackSizeAfterSizeWrite(NO));
+    assert(CascadeShouldReadBackSizeAfterSizeWrite(YES));
+
+    printf("  [PASS] Size read-back runs only after a size write is attempted.\n");
+}
+
+static void testAccessibilityReadBudgetPredicate(void) {
+    printf("Running testAccessibilityReadBudgetPredicate...\n");
+
+    assert(CascadeAccessibilityApplicationReadBudget == 0.5);
+    assert(CascadeAccessibilityCollectorJoinTimeout == 2.0);
+    assert(CascadeAccessibilityReadAllowed(100.0, 100.5, NO));
+    assert(!CascadeAccessibilityReadAllowed(100.5, 100.5, NO));
+    assert(!CascadeAccessibilityReadAllowed(100.5001, 100.5, NO));
+    assert(!CascadeAccessibilityReadAllowed(100.0, 100.5, YES));
+
+    CascadeAccessibilityCollector *collector =
+        [[CascadeAccessibilityCollector alloc] initWithSlotCount:1];
+    assert([collector mayStartReadAtTime:100.0 deadline:100.5]);
+    assert(![collector mayStartReadAtTime:100.5 deadline:100.5]);
+    [collector abandonAndSnapshot];
+    assert([collector isAbandoned]);
+    assert(![collector mayStartReadAtTime:100.0 deadline:100.5]);
+
+    printf("  [PASS] Read budget and abandonment predicate gate new accessibility calls.\n");
+}
+
+static void testAccessibilityCollectorSlotSemantics(void) {
+    printf("Running testAccessibilityCollectorSlotSemantics...\n");
+
+    CascadeWindow *a = makeMockWindow(@"AppA", 0, 0, 400, 400, 1);
+    CascadeWindow *b = makeMockWindow(@"AppB", 0, 0, 400, 400, 2);
+    CascadeWindow *c = makeMockWindow(@"AppC", 0, 0, 400, 400, 3);
+    CascadeWindow *late = makeMockWindow(@"AppLate", 0, 0, 400, 400, 4);
+
+    // Publish out of order, leave a slot empty, and snapshot in application-slot order.
+    CascadeAccessibilityCollector *collector =
+        [[CascadeAccessibilityCollector alloc] initWithSlotCount:4];
+    assert([collector publishWindows:@[c] inSlot:2]);
+    assert([collector publishWindows:@[a] inSlot:0]);
+    assert([collector publishWindows:@[b] inSlot:3]);
+    NSArray<CascadeWindow *> *completed = [collector finish];
+    assert(completed.count == 3);
+    assert(completed[0] == a && completed[1] == c && completed[2] == b);
+    assert(![completed isKindOfClass:[NSMutableArray class]]);
+    assert(![collector publishWindows:@[late] inSlot:1]);
+    assert(completed.count == 3);
+    assert(completed[0] == a && completed[1] == c && completed[2] == b);
+
+    // Timeout/abandon returns an immutable fresh snapshot and rejects later finishers.
+    CascadeAccessibilityCollector *abandoned =
+        [[CascadeAccessibilityCollector alloc] initWithSlotCount:3];
+    assert([abandoned publishWindows:@[c] inSlot:2]);
+    assert([abandoned publishWindows:@[a] inSlot:0]);
+    NSArray<CascadeWindow *> *timedOut = [abandoned abandonAndSnapshot];
+    assert(timedOut.count == 2 && timedOut[0] == a && timedOut[1] == c);
+    assert(![timedOut isKindOfClass:[NSMutableArray class]]);
+    assert([abandoned isAbandoned]);
+    assert(![abandoned mayStartReadAtTime:0.0 deadline:10.0]);
+    assert(![abandoned publishWindows:@[late] inSlot:1]);
+    assert(![abandoned publishWindows:@[b] inSlot:2]);
+    assert(timedOut.count == 2 && timedOut[0] == a && timedOut[1] == c);
+
+    NSArray<CascadeWindow *> *freshSnapshot = [abandoned abandonAndSnapshot];
+    assert(freshSnapshot != timedOut);
+    assert(freshSnapshot.count == 2 && freshSnapshot[0] == a && freshSnapshot[1] == c);
+    assert(![freshSnapshot isKindOfClass:[NSMutableArray class]]);
+
+    printf("  [PASS] Collector publishes completed slots in app order and freezes them on finish/abandon.\n");
+}
+
 // Enumeration fans out across applications on concurrent queues. The window sequence it
 // returns feeds ordering and layout, so concurrency must not make that sequence unstable.
 static NSString *windowSequenceDescriptor(NSArray<CascadeWindow *> *windows) {
@@ -672,7 +965,9 @@ int main(int argc, const char * argv[]) {
         testOrderPreservationOnWindowClose(); testOrderPreservationOnNewWindow();
         testOrderPreservationOnResize(); testPreferredAppOrderSorting();
         testPreferencesPersistence(); testAccessibilityDiagnostics();
-        testPositionWriteDecision(); testConcurrentEnumerationDeterminism();
+        testPositionWriteDecision(); testWindowSnapshotBatchParsing();
+        testSizeReadBackDecision(); testAccessibilityReadBudgetPredicate();
+        testAccessibilityCollectorSlotSemantics(); testConcurrentEnumerationDeterminism();
         testActualWindowSizeAndSystemBarClamping(); testWindowStateLayoutAndClamping();
         testAppGroupingMRU(); testAppGroupingSpatial();
         testAppGroupingCustomWithUnlistedApps(); testAppGroupingOrderPreservationOnNewWindow();
