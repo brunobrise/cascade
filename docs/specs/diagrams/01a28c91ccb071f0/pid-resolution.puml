@@ -1,0 +1,32 @@
+@startuml pid-resolution
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+skinparam sequenceMessageAlign center
+
+title Resolving a stale NSRunningApplication PID
+
+participant "NSWorkspace\nrunningApplications" as WS
+participant "CascadeEngine" as CE
+participant "CGWindowList\nlayer-0 owners" as CG
+participant "Accessibility\nat resolved PID" as AX
+
+== Enumeration ==
+CE -> WS: Read regular application record
+WS --> CE: name + bundleId + bundlePath\nprocessIdentifier = -1
+CE -> CG: Read on-screen window owners
+CG --> CE: owner PID 46111\nDiscord metadata = regular
+CE -> WS: Look up owner PID metadata
+WS --> CE: bundleId + bundlePath match
+CE -> CE: Accept 46111, reject non-regular\nand bundle-path mismatches
+CE -> AX: AXUIElementCreateApplication(46111)
+AX --> CE: AXStandardWindow "Friends - Discord"
+CE -> CE: Include window in cascade plan
+
+note over CE
+  Positive announced PIDs keep the
+  existing fast path. Resolved PIDs are
+  deduplicated before accessibility work.
+end note
+
+@enduml

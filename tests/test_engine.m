@@ -597,6 +597,70 @@ static void testAppGroupingOrderPreservationOnNewWindow(void) {
     printf("  [PASS] Application grouping in order preservation on new window verified.\n");
 }
 
+static CascadeWindowOwner *makeWindowOwner(pid_t pid, NSString *name, NSString *bundleIdentifier,
+                                           NSString *bundlePath, NSApplicationActivationPolicy policy) {
+    CascadeWindowOwner *owner = [[CascadeWindowOwner alloc] init];
+    owner.pid = pid;
+    owner.name = name;
+    owner.bundleIdentifier = bundleIdentifier;
+    owner.bundlePath = bundlePath;
+    owner.activationPolicy = policy;
+    return owner;
+}
+
+static pid_t resolveStaleApp(NSString *name, NSString *bundleIdentifier, NSString *bundlePath,
+                             NSArray<CascadeWindowOwner *> *owners) {
+    return [CascadeEngine resolveProcessIdentifierForApplicationName:name
+                                                   bundleIdentifier:bundleIdentifier
+                                                         bundlePath:bundlePath
+                                                       announcedPID:-1
+                                                amongWindowOwners:owners];
+}
+
+static void testStaleProcessIdentifierResolution(void) {
+    printf("Running testStaleProcessIdentifierResolution...\n");
+
+    // Valid announced PIDs are the existing fast path and do not need owner records.
+    assert([CascadeEngine resolveProcessIdentifierForApplicationName:@"Editor"
+                                                   bundleIdentifier:@"com.example.editor"
+                                                         bundlePath:@"/Applications/Editor.app"
+                                                       announcedPID:4242
+                                                amongWindowOwners:@[]] == 4242);
+
+    NSString *updatedPath = @"/Users/example/Library/Application Support/discord/app-0.0.429/Discord.app";
+    CascadeWindowOwner *discord = makeWindowOwner(46111, @"Discord", @"com.hnc.Discord", updatedPath,
+                                                   NSApplicationActivationPolicyRegular);
+    assert(resolveStaleApp(@"Discord", @"com.hnc.Discord", updatedPath, @[discord]) == 46111);
+
+    // Matching bundle identifier alone is not enough when two installs have different bundle paths.
+    CascadeWindowOwner *otherInstall = makeWindowOwner(50000, @"Discord", @"com.hnc.Discord",
+                                                        @"/Applications/Discord.app",
+                                                        NSApplicationActivationPolicyRegular);
+    assert(resolveStaleApp(@"Discord", @"com.hnc.Discord", updatedPath, @[otherInstall]) == 0);
+
+    // Exact name fallback for older or metadata-poor processes.
+    CascadeWindowOwner *named = makeWindowOwner(50001, @"Discord", nil, nil,
+                                                 NSApplicationActivationPolicyRegular);
+    assert(resolveStaleApp(@"Discord", nil, nil, @[named]) == 50001);
+    assert(resolveStaleApp(@"Discord", nil, nil, @[discord]) == 46111);
+
+    CascadeWindowOwner *helper = makeWindowOwner(50002, @"Discord Helper", nil, nil,
+                                                  NSApplicationActivationPolicyRegular);
+    assert(resolveStaleApp(@"Discord", nil, nil, @[helper]) == 0);
+
+    // Helper/background processes must never be selected even if their name matches.
+    CascadeWindowOwner *prohibited = makeWindowOwner(50003, @"Discord", nil, nil,
+                                                     NSApplicationActivationPolicyProhibited);
+    assert(resolveStaleApp(@"Discord", nil, nil, @[prohibited]) == 0);
+
+    // The first matching owner wins in CGWindow front-to-back order.
+    CascadeWindowOwner *front = makeWindowOwner(50004, @"Discord", @"com.hnc.Discord", updatedPath,
+                                                 NSApplicationActivationPolicyRegular);
+    assert(resolveStaleApp(@"Discord", @"com.hnc.Discord", updatedPath, @[front, discord]) == 50004);
+
+    printf("  [PASS] Stale announced PID resolves to the authoritative window owner.\n");
+}
+
 int main(int argc, const char * argv[]) {
     (void)argc; (void)argv;
     @autoreleasepool {
@@ -612,6 +676,7 @@ int main(int argc, const char * argv[]) {
         testActualWindowSizeAndSystemBarClamping(); testWindowStateLayoutAndClamping();
         testAppGroupingMRU(); testAppGroupingSpatial();
         testAppGroupingCustomWithUnlistedApps(); testAppGroupingOrderPreservationOnNewWindow();
+        testStaleProcessIdentifierResolution();
 
         [CascadeEngine saveLayoutStyle:origStyle];
         printf("\n=== All Tests Passed Successfully! ===\n");

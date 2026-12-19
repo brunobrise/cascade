@@ -22,6 +22,9 @@
 }
 @end
 
+@implementation CascadeWindowOwner
+@end
+
 @interface CascadeAppGroup : NSObject
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, strong) NSMutableArray<CascadeWindow *> *windows;
@@ -106,6 +109,67 @@ static BOOL listMatchesApp(NSArray<NSString *> *list, NSString *appName) {
     return NO;
 }
 
+static NSArray<CascadeWindowOwner *> *windowOwnersFromCGWindows(NSArray *cgWindows) {
+    NSMutableArray<CascadeWindowOwner *> *owners = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *seenPIDs = [NSMutableSet set];
+    for (NSDictionary *info in cgWindows) {
+        if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
+        NSNumber *pidNumber = info[(id)kCGWindowOwnerPID];
+        if (!pidNumber || [seenPIDs containsObject:pidNumber]) continue;
+        [seenPIDs addObject:pidNumber];
+
+        pid_t pid = pidNumber.intValue;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        id ownerName = info[(id)kCGWindowOwnerName];
+
+        CascadeWindowOwner *owner = [[CascadeWindowOwner alloc] init];
+        owner.pid = pid;
+        owner.name = app.localizedName ?: ([ownerName isKindOfClass:[NSString class]] ? ownerName : @"");
+        owner.bundleIdentifier = app.bundleIdentifier;
+        owner.bundlePath = app.bundleURL.path;
+        owner.activationPolicy = app ? app.activationPolicy : NSApplicationActivationPolicyProhibited;
+        [owners addObject:owner];
+    }
+    return owners;
+}
+
++ (NSArray<CascadeWindowOwner *> *)onScreenWindowOwners {
+    CFArrayRef windowList = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+    if (!windowList) return @[];
+    return windowOwnersFromCGWindows((NSArray *)CFBridgingRelease(windowList));
+}
+
++ (pid_t)resolveProcessIdentifierForApplicationName:(NSString *)appName
+                                   bundleIdentifier:(NSString *)bundleIdentifier
+                                         bundlePath:(NSString *)bundlePath
+                                       announcedPID:(pid_t)announcedPID
+                                amongWindowOwners:(NSArray<CascadeWindowOwner *> *)windowOwners {
+    if (announcedPID > 0) return announcedPID;
+
+    BOOL hasAppBundle = bundleIdentifier.length > 0;
+    BOOL hasAppPath = bundlePath.length > 0;
+    for (CascadeWindowOwner *owner in windowOwners) {
+        if (owner.activationPolicy != NSApplicationActivationPolicyRegular) continue;
+
+        BOOL hasOwnerBundle = owner.bundleIdentifier.length > 0;
+        BOOL hasOwnerPath = owner.bundlePath.length > 0;
+        if (hasAppBundle && hasOwnerBundle) {
+            if (![bundleIdentifier isEqualToString:owner.bundleIdentifier]) continue;
+            if (hasAppPath && hasOwnerPath && ![bundlePath isEqualToString:owner.bundlePath]) continue;
+            return owner.pid;
+        }
+        if (hasAppPath && hasOwnerPath) {
+            if ([bundlePath isEqualToString:owner.bundlePath]) return owner.pid;
+            continue;
+        }
+        if (appName.length > 0 && owner.name.length > 0 &&
+            [appName localizedCaseInsensitiveCompare:owner.name] == NSOrderedSame) {
+            return owner.pid;
+        }
+    }
+    return 0;
+}
+
 + (NSArray<CascadeWindow *> *)collectStandardWindowsWithOnly:(NSArray<NSString *> *)onlyApps
                                                       exclude:(NSArray<NSString *> *)excludeApps {
     return [self collectStandardWindowsWithOnly:onlyApps exclude:excludeApps skipOwnProcess:NO];
@@ -126,14 +190,30 @@ static BOOL listMatchesApp(NSArray<NSString *> *list, NSString *appName) {
         NSNumber *pid = info[(id)kCGWindowOwnerPID];
         if (!pidToZRank[pid]) pidToZRank[pid] = @(zRank++);
     }
+    NSArray<CascadeWindowOwner *> *windowOwners = windowOwnersFromCGWindows(cgWindows);
 
     NSMutableArray<NSRunningApplication *> *apps = [NSMutableArray array];
+    NSMutableArray<NSNumber *> *resolvedPIDs = [NSMutableArray array];
+    NSMutableSet<NSNumber *> *scheduledPIDs = [NSMutableSet set];
     for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
         if (app.activationPolicy != NSApplicationActivationPolicyRegular) continue;
         NSString *appName = app.localizedName ?: @"";
         if (onlyApps && !listMatchesApp(onlyApps, appName)) continue;
         if (excludeApps && listMatchesApp(excludeApps, appName)) continue;
+        pid_t pid = app.processIdentifier;
+        if (pid <= 0) {
+            pid = [self resolveProcessIdentifierForApplicationName:appName
+                                                 bundleIdentifier:app.bundleIdentifier
+                                                       bundlePath:app.bundleURL.path
+                                                     announcedPID:pid
+                                              amongWindowOwners:windowOwners];
+        }
+        if (pid <= 0) continue;
+        NSNumber *pidNumber = @(pid);
+        if ([scheduledPIDs containsObject:pidNumber]) continue;
+        [scheduledPIDs addObject:pidNumber];
         [apps addObject:app];
+        [resolvedPIDs addObject:pidNumber];
     }
     if (apps.count == 0) return @[];
 
@@ -150,15 +230,18 @@ static BOOL listMatchesApp(NSArray<NSString *> *list, NSString *appName) {
 
     for (NSUInteger i = 0; i < apps.count; i++) {
         NSRunningApplication *app = apps[i];
-        if (app.processIdentifier == ownPid) {
+        pid_t pid = resolvedPIDs[i].intValue;
+        if (pid == ownPid) {
             if (skipOwnProcess) continue;
             // Accessibility reads on our own windows run inline through AppKit, which
             // is main-thread only, so they must not be dispatched to a worker queue.
-            slots[i] = [self windowsForApp:app zRanks:pidToZRank];
+            slots[i] = [self windowsForProcess:pid appName:app.localizedName ?: @"" zRanks:pidToZRank];
             continue;
         }
         dispatch_group_async(group, queue, ^{
-            NSArray<CascadeWindow *> *found = [CascadeEngine windowsForApp:app zRanks:pidToZRank];
+            NSArray<CascadeWindow *> *found = [CascadeEngine windowsForProcess:pid
+                                                                      appName:app.localizedName ?: @""
+                                                                       zRanks:pidToZRank];
             @synchronized (slots) { slots[i] = found; }
         });
     }
@@ -200,12 +283,11 @@ static BOOL listMatchesApp(NSArray<NSString *> *list, NSString *appName) {
     atomic_store(&running, false);
 }
 
-+ (NSArray<CascadeWindow *> *)windowsForApp:(NSRunningApplication *)app
-                                    zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank {
++ (NSArray<CascadeWindow *> *)windowsForProcess:(pid_t)pid
+                                        appName:(NSString *)appName
+                                         zRanks:(NSDictionary<NSNumber *, NSNumber *> *)pidToZRank {
     [self configureAccessibilityTimeout];
 
-    pid_t pid = app.processIdentifier;
-    NSString *appName = app.localizedName ?: @"";
     AXUIElementRef appRef = AXUIElementCreateApplication(pid);
     if (!appRef) return @[];
 
@@ -680,6 +762,17 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
     NSRunningApplication *frontApp = [[NSWorkspace sharedWorkspace] frontmostApplication];
     if (!frontApp) return nil;
     pid_t pid = frontApp.processIdentifier;
+    if (pid <= 0) {
+        pid = [self resolveProcessIdentifierForApplicationName:frontApp.localizedName ?: @""
+                                             bundleIdentifier:frontApp.bundleIdentifier
+                                                   bundlePath:frontApp.bundleURL.path
+                                                 announcedPID:pid
+                                          amongWindowOwners:[self onScreenWindowOwners]];
+    }
+    if (pid <= 0) {
+        NSArray<CascadeWindow *> *all = [self collectStandardWindowsWithOnly:nil exclude:[self ignoredApps]];
+        return all.firstObject;
+    }
     AXUIElementRef appRef = AXUIElementCreateApplication(pid);
     if (!appRef) return nil;
 

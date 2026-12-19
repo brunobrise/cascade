@@ -1,4 +1,5 @@
 #import "WindowWatcher.h"
+#import "WindowEngine.h"
 
 @interface WindowWatcher ()
 @property (nonatomic, assign) BOOL isWatching;
@@ -68,13 +69,22 @@ static BOOL isAppExcluded(NSString *appName, NSArray<NSString *> *excludeApps) {
 
 - (void)refreshObservers {
     if (!self.isWatching) return;
+    NSArray<CascadeWindowOwner *> *windowOwners = [CascadeEngine onScreenWindowOwners];
     NSArray<NSRunningApplication *> *apps = [[NSWorkspace sharedWorkspace] runningApplications];
     for (NSRunningApplication *app in apps) {
         if (app.activationPolicy == NSApplicationActivationPolicyRegular) {
+            pid_t pid = app.processIdentifier;
+            if (pid <= 0) {
+                pid = [CascadeEngine resolveProcessIdentifierForApplicationName:app.localizedName ?: @""
+                                                             bundleIdentifier:app.bundleIdentifier
+                                                                   bundlePath:app.bundleURL.path
+                                                                 announcedPID:pid
+                                                          amongWindowOwners:windowOwners];
+            }
             if (isAppExcluded(app.localizedName, self.excludeApps)) {
-                [self detachFromPid:app.processIdentifier];
-            } else {
-                [self attachToApp:app];
+                if (pid > 0) [self detachFromPid:pid];
+            } else if (pid > 0) {
+                [self attachToApp:app pid:pid];
             }
         }
     }
@@ -99,10 +109,9 @@ static BOOL isAppExcluded(NSString *appName, NSArray<NSString *> *excludeApps) {
     [self.observers removeAllObjects];
 }
 
-- (void)attachToApp:(NSRunningApplication *)app {
+- (void)attachToApp:(NSRunningApplication *)app pid:(pid_t)pid {
     if (isAppExcluded(app.localizedName, self.excludeApps)) return;
-    pid_t pid = app.processIdentifier;
-    if (self.observers[@(pid)]) return;
+    if (pid <= 0 || self.observers[@(pid)]) return;
 
     AXObserverRef observer = NULL;
     AXError err = AXObserverCreate(pid, axObserverCallback, &observer);
@@ -142,7 +151,15 @@ static BOOL isAppExcluded(NSString *appName, NSArray<NSString *> *excludeApps) {
     NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
     if (app && app.activationPolicy == NSApplicationActivationPolicyRegular) {
         if (isAppExcluded(app.localizedName, self.excludeApps)) return;
-        [self attachToApp:app];
+        pid_t pid = app.processIdentifier;
+        if (pid <= 0) {
+            pid = [CascadeEngine resolveProcessIdentifierForApplicationName:app.localizedName ?: @""
+                                                         bundleIdentifier:app.bundleIdentifier
+                                                               bundlePath:app.bundleURL.path
+                                                             announcedPID:pid
+                                                      amongWindowOwners:[CascadeEngine onScreenWindowOwners]];
+        }
+        if (pid > 0) [self attachToApp:app pid:pid];
         [self scheduleDebouncedChange];
     }
 }
@@ -193,6 +210,9 @@ static BOOL isAppExcluded(NSString *appName, NSArray<NSString *> *excludeApps) {
 - (void)handleDebounceTimer:(NSTimer *)timer {
     (void)timer;
     if (!self.isWatching || self.isSuppressed) return;
+    // A launch notification can arrive before the app owns an on-screen window.
+    // Reconcile here so a stale announced PID is attached once its window exists.
+    [self refreshObservers];
     if ([self.delegate respondsToSelector:@selector(windowWatcherDidDetectChange:)]) {
         [self.delegate windowWatcherDidDetectChange:self];
     }

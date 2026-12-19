@@ -34,12 +34,26 @@ typedef NS_ENUM(NSInteger, CascadeDockEdge) {
 - (BOOL)matchesWindow:(CascadeWindow *)other;
 @end
 
+@interface CascadeWindowOwner : NSObject
+@property (nonatomic, assign) pid_t pid;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, copy) NSString *bundleIdentifier;
+@property (nonatomic, copy) NSString *bundlePath;
+@property (nonatomic, assign) NSApplicationActivationPolicy activationPolicy;
+@end
+
 @interface CascadeEngine : NSObject
 
 + (CGRect)usableScreenFrameWithTopInset:(CGFloat *)outTopInset;
 + (BOOL)isAccessibilityTrustedWithPrompt:(BOOL)prompt;
 + (void)openAccessibilitySettings;
 + (NSDictionary<NSString *, id> *)accessibilityDiagnostics;
++ (NSArray<CascadeWindowOwner *> *)onScreenWindowOwners;
++ (pid_t)resolveProcessIdentifierForApplicationName:(NSString *)appName
+                                   bundleIdentifier:(NSString *)bundleIdentifier
+                                         bundlePath:(NSString *)bundlePath
+                                       announcedPID:(pid_t)announcedPID
+                                amongWindowOwners:(NSArray<CascadeWindowOwner *> *)windowOwners;
 + (NSArray<CascadeWindow *> *)collectStandardWindowsWithOnly:(NSArray<NSString *> *)onlyApps
                                                       exclude:(NSArray<NSString *> *)excludeApps;
 + (NSUserDefaults *)userDefaults;
