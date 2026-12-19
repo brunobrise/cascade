@@ -168,6 +168,7 @@ test: build icon $(BUILD_DIR)/test_engine $(BUILD_DIR)/test_quad_edge $(BUILD_DI
 	./$(BUILD_DIR)/test_update_checker
 	./$(BUILD_DIR)/test_fractal
 	python3 tests/test_semver.py
+	python3 tests/test_packaging.py
 
 # App Icon
 resources/AppIcon.iconset: tools/generate_icon.m
