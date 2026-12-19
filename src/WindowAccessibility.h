@@ -17,6 +17,24 @@ FOUNDATION_EXPORT BOOL CascadeAccessibilityReadAllowed(CFTimeInterval now,
 // A size read-back only observes the result of a size write.
 FOUNDATION_EXPORT BOOL CascadeShouldReadBackSizeAfterSizeWrite(BOOL sizeChanged);
 
+// One write lane per distinct PID, in first-appearance order, with each lane's
+// windows in original index order.
+FOUNDATION_EXPORT NSArray<NSArray<CascadeWindow *> *> *CascadeGroupWindowsByPID(
+    NSArray<CascadeWindow *> *windows);
+
+// Whether a window or lane will issue at least one frame write, using the same
+// position/size/final-clamp decisions as applyLayoutToWindows:restackZ:.
+FOUNDATION_EXPORT BOOL CascadeWindowNeedsFrameWrite(CascadeWindow *window,
+                                                    CGRect fallbackUsableFrame);
+FOUNDATION_EXPORT BOOL CascadeLaneNeedsFrameWrite(NSArray<CascadeWindow *> *windows,
+                                                  CGRect fallbackUsableFrame);
+FOUNDATION_EXPORT CGRect CascadeClampedFrameForTargetFrame(CGRect targetFrame,
+                                                           CGSize actualSize,
+                                                           CGRect usableFrame);
+
+// Only a true CFBoolean permits the temporary AXEnhancedUserInterface disable.
+FOUNDATION_EXPORT BOOL CascadeShouldDisableEnhancedUserInterface(CFTypeRef value);
+
 // Fixed, ordered attribute arrays used by the batch requests. Window snapshots use
 // [subrole, minimized, title, position, size]; focused-window snapshots use
 // [title, position, size].

@@ -691,19 +691,7 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
                           actualSize:(CGSize)actualSize
                          usableFrame:(CGRect)usableFrame {
     if (CGRectIsEmpty(usableFrame)) usableFrame = [self usableScreenFrameWithTopInset:nil];
-    CGFloat minX = usableFrame.origin.x, maxX = usableFrame.origin.x + usableFrame.size.width;
-    CGFloat minY = usableFrame.origin.y, maxY = usableFrame.origin.y + usableFrame.size.height;
-    CGFloat w = actualSize.width > 0 ? actualSize.width : targetFrame.size.width;
-    CGFloat h = actualSize.height > 0 ? actualSize.height : targetFrame.size.height;
-    CGFloat x = targetFrame.origin.x, y = targetFrame.origin.y;
-
-    if (w >= usableFrame.size.width) { x = minX; }
-    else { if (x + w > maxX) x = maxX - w; if (x < minX) x = minX; }
-
-    if (h >= usableFrame.size.height) { y = minY; }
-    else { if (y + h > maxY) y = maxY - h; if (y < minY) y = minY; }
-
-    return CGRectMake(x, y, w, h);
+    return CascadeClampedFrameForTargetFrame(targetFrame, actualSize, usableFrame);
 }
 
 // A move-only window is already at the origin the clamp asks for, so writing it again is a
@@ -716,11 +704,46 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
            fabs(effectiveOrigin.y - clampedOrigin.y) > 1.0;
 }
 
-+ (void)applyLayoutToWindows:(NSArray<CascadeWindow *> *)windows restackZ:(BOOL)restackZ {
+// Returns a retained application element only when the guard accepted a true
+// AXEnhancedUserInterface value. The caller must restore and release it after the lane.
+static AXUIElementRef BeginEnhancedUserInterfaceGuard(pid_t pid) {
+    AXUIElementRef appRef = AXUIElementCreateApplication(pid);
+    if (!appRef) return NULL;
+
+    CFTypeRef value = NULL;
+    AXError error = AXUIElementCopyAttributeValue(appRef, CFSTR("AXEnhancedUserInterface"), &value);
+    BOOL disable = error == kAXErrorSuccess &&
+                   CascadeShouldDisableEnhancedUserInterface(value);
+    if (value) CFRelease(value);
+    if (!disable) {
+        CFRelease(appRef);
+        return NULL;
+    }
+
+    // yabai/AeroSpace/Rectangle-style workaround for slow Chromium/Electron writes:
+    // temporarily clear enhanced UI only when the application already has it enabled.
+    AXUIElementSetAttributeValue(appRef, CFSTR("AXEnhancedUserInterface"), kCFBooleanFalse);
+    return appRef;
+}
+
+static void EndEnhancedUserInterfaceGuard(AXUIElementRef appRef) {
+    if (!appRef) return;
+    AXUIElementSetAttributeValue(appRef, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    CFRelease(appRef);
+}
+
+static void ApplyLayoutToWindowLane(NSArray<CascadeWindow *> *windows,
+                                    CGRect fallbackUsableFrame,
+                                    BOOL useEnhancedUserInterfaceGuard) {
+    AXUIElementRef guardApp = NULL;
+    if (useEnhancedUserInterfaceGuard && windows.count > 0) {
+        guardApp = BeginEnhancedUserInterfaceGuard(windows.firstObject.pid);
+    }
+
     for (CascadeWindow *cw in windows) {
         if (!cw.axRef) continue;
         CGRect t = cw.targetFrame, cur = cw.currentFrame;
-        CGRect usable = !CGRectIsEmpty(cw.usableFrame) ? cw.usableFrame : [self usableScreenFrameWithTopInset:nil];
+        CGRect usable = !CGRectIsEmpty(cw.usableFrame) ? cw.usableFrame : fallbackUsableFrame;
 
         BOOL posDiff = fabs(cur.origin.x - t.origin.x) > 1.0 || fabs(cur.origin.y - t.origin.y) > 1.0;
         if (posDiff) {
@@ -749,19 +772,52 @@ static NSArray<CascadeWindow *> *groupAndSortWindows(NSArray<CascadeWindow *> *w
             }
         }
 
-        CGRect finalFrame = [self clampedFrameForTargetFrame:t actualSize:actSize usableFrame:usable];
+        CGRect finalFrame = CascadeClampedFrameForTargetFrame(t, actSize, usable);
         CGPoint fp = finalFrame.origin;
         // Compare against the origin now in effect, not the pre-write snapshot: when a window
         // only moved, its origin is already exactly what the clamp asks for. Writing it again
         // costs a real round trip, which Chromium-based windows bill at 2-25 ms per write.
         CGPoint effectiveOrigin = posDiff ? t.origin : cur.origin;
-        if ([self shouldWritePositionFromEffectiveOrigin:effectiveOrigin clampedOrigin:fp sizeChanged:szDiff]) {
+        if ([CascadeEngine shouldWritePositionFromEffectiveOrigin:effectiveOrigin
+                                                    clampedOrigin:fp
+                                                      sizeChanged:szDiff]) {
             AXValueRef fpv = AXValueCreate(kAXValueTypeCGPoint, &fp);
             if (fpv) { AXUIElementSetAttributeValue(cw.axRef, kAXPositionAttribute, fpv); CFRelease(fpv); }
         }
         cw.targetFrame = finalFrame;
         cw.currentFrame = finalFrame;
     }
+
+    EndEnhancedUserInterfaceGuard(guardApp);
+}
+
++ (void)applyLayoutToWindows:(NSArray<CascadeWindow *> *)windows restackZ:(BOOL)restackZ {
+    if (windows.count == 0) return;
+
+    // Screens are an AppKit/main-thread concern, so resolve the fallback frame once
+    // before any lane block can run on a worker queue.
+    CGRect fallbackUsableFrame = [self usableScreenFrameWithTopInset:nil];
+    NSArray<NSArray<CascadeWindow *> *> *lanes = CascadeGroupWindowsByPID(windows);
+    dispatch_group_t group = dispatch_group_create();
+    dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    pid_t ownPid = getpid();
+
+    for (NSArray<CascadeWindow *> *lane in lanes) {
+        pid_t lanePID = lane.firstObject.pid;
+        if (lanePID == ownPid) {
+            // Own-process accessibility writes go through AppKit and stay on this thread.
+            ApplyLayoutToWindowLane(lane, fallbackUsableFrame, NO);
+            continue;
+        }
+
+        BOOL guardEnhancedUI = CascadeLaneNeedsFrameWrite(lane, fallbackUsableFrame);
+        NSArray<CascadeWindow *> *laneWindows = lane;
+        dispatch_group_async(group, queue, ^{
+            ApplyLayoutToWindowLane(laneWindows, fallbackUsableFrame, guardEnhancedUI);
+        });
+    }
+    dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+
     if (restackZ) {
         for (NSInteger i = (NSInteger)windows.count - 1; i >= 0; i--) {
             if (windows[i].axRef) AXUIElementPerformAction(windows[i].axRef, kAXRaiseAction);

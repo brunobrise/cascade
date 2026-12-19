@@ -26,6 +26,7 @@ Native macOS window manager that maximizes application window size while guarant
 - **Flexible Window Ordering:** Most Recently Used (MRU), Spatial (left-to-right), Alphabetical, or custom Preferred Application Order, with guaranteed contiguous application grouping across all modes.
 - **Application Ignore List:** Exclude background utilities, menu bar apps, or specific tools from layouts.
 - **Reliable Window Discovery:** Resolves stale application process identities from on-screen window owners, so self-updated Electron apps such as Discord remain part of layouts.
+- **Fast, Bounded Accessibility Pipeline:** Reads each window's accessibility snapshot in one batched public AX call instead of five, bounds enumeration tails with a per-application read budget and a bounded collector join, skips redundant size read-backs, overlaps frame writes across independent applications (serial within each app), and guards Chromium/Electron writes by temporarily clearing `AXEnhancedUserInterface` only when it was already set.
 - **Menu Bar App & CLI:** Native macOS status bar item with global hotkeys (`⌥⌘C`, `⌥⌘Space`), native Settings panel, and scriptable CLI (`cascade`).
 - **Persistent Code-Signing:** Zero permission invalidation across rebuilds via persistent local keychain certificates.
 - **Seamless 1-Click Updates:** In-app atomic update installation with pre-flight DMG verification and automatic TCC code-signing preservation.

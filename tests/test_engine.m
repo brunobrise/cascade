@@ -584,6 +584,120 @@ static void testSizeReadBackDecision(void) {
     printf("  [PASS] Size read-back runs only after a size write is attempted.\n");
 }
 
+// The helper only needs a non-nil AXUIElementRef to decide whether a window can be
+// written. Use a real CF object as an opaque non-nil token; it is never passed to AX.
+static AXUIElementRef makeNonNilAXRefToken(void) {
+    CFStringRef token = CFStringCreateWithCString(kCFAllocatorDefault, "cascade-test-window",
+                                                   kCFStringEncodingUTF8);
+    assert(token != NULL);
+    return (AXUIElementRef)(void *)token;
+}
+
+static void attachNonNilAXRefToken(CascadeWindow *window) {
+    window.axRef = makeNonNilAXRefToken();
+}
+
+// One lane per distinct PID, in first-appearance order. Repeated or non-contiguous
+// windows for a PID stay in that PID's lane in their original relative order.
+static void testWindowLaneGrouping(void) {
+    printf("Running testWindowLaneGrouping...\n");
+
+    CascadeWindow *a1 = makeMockWindow(@"AppA", 0, 0, 400, 400, 1);
+    CascadeWindow *a2 = makeMockWindow(@"AppA", 0, 0, 400, 400, 2);
+    CascadeWindow *b = makeMockWindow(@"AppB", 0, 0, 400, 400, 3);
+    CascadeWindow *a3 = makeMockWindow(@"AppA", 0, 0, 400, 400, 4);
+    CascadeWindow *c1 = makeMockWindow(@"AppC", 0, 0, 400, 400, 5);
+    CascadeWindow *c2 = makeMockWindow(@"AppC", 0, 0, 400, 400, 6);
+    a1.pid = a2.pid = a3.pid = 300;
+    b.pid = 100;
+    c1.pid = c2.pid = 200;
+
+    NSArray<CascadeWindow *> *windows = @[a1, a2, b, a3, c1, c2];
+    NSArray<NSArray<CascadeWindow *> *> *lanes = CascadeGroupWindowsByPID(windows);
+    assert(lanes.count == 3);
+    assert(lanes[0].count == 3 && lanes[0][0] == a1 && lanes[0][1] == a2 && lanes[0][2] == a3);
+    assert(lanes[1].count == 1 && lanes[1][0] == b);
+    assert(lanes[2].count == 2 && lanes[2][0] == c1 && lanes[2][1] == c2);
+
+    // Every original index appears exactly once, in lane order plus within-lane order.
+    NSArray<NSNumber *> *expectedLaneOrder = @[@0, @1, @3, @2, @4, @5];
+    NSMutableArray<NSNumber *> *visited = [NSMutableArray array];
+    for (NSArray<CascadeWindow *> *lane in lanes) {
+        for (CascadeWindow *window in lane) {
+            NSUInteger index = [windows indexOfObjectIdenticalTo:window];
+            assert(index != NSNotFound);
+            [visited addObject:@(index)];
+        }
+    }
+    assert([visited isEqualToArray:expectedLaneOrder]);
+    assert(CascadeGroupWindowsByPID(@[]).count == 0);
+
+    printf("  [PASS] PID lanes preserve first-appearance order and original indices.\n");
+}
+
+static void testWindowLaneWriteDecision(void) {
+    printf("Running testWindowLaneWriteDecision...\n");
+
+    CGRect usable = CGRectMake(0, 0, 1000, 1000);
+
+    CascadeWindow *positionOnly = makeMockWindow(@"PositionOnly", 100, 100, 400, 400, 1);
+    positionOnly.currentFrame = CGRectMake(100, 100, 400, 400);
+    positionOnly.targetFrame = CGRectMake(250, 100, 400, 400);
+    attachNonNilAXRefToken(positionOnly);
+    assert(CascadeWindowNeedsFrameWrite(positionOnly, usable));
+    assert(CascadeLaneNeedsFrameWrite(@[positionOnly], usable));
+
+    CascadeWindow *sizeOnly = makeMockWindow(@"SizeOnly", 100, 100, 400, 400, 2);
+    sizeOnly.currentFrame = CGRectMake(100, 100, 400, 400);
+    sizeOnly.targetFrame = CGRectMake(100, 100, 500, 400);
+    attachNonNilAXRefToken(sizeOnly);
+    assert(CascadeWindowNeedsFrameWrite(sizeOnly, usable));
+
+    CascadeWindow *noOp = makeMockWindow(@"NoOp", 100, 100, 400, 400, 3);
+    noOp.currentFrame = CGRectMake(100, 100, 400, 400);
+    noOp.targetFrame = noOp.currentFrame;
+    attachNonNilAXRefToken(noOp);
+    assert(!CascadeWindowNeedsFrameWrite(noOp, usable));
+    assert(!CascadeLaneNeedsFrameWrite(@[noOp], usable));
+
+    // Both diffs are false, but the final clamp moves the origin by > 1 pt.
+    CascadeWindow *clamped = makeMockWindow(@"Clamped", 800, 100, 400, 400, 4);
+    clamped.currentFrame = CGRectMake(800, 100, 400, 400);
+    clamped.targetFrame = clamped.currentFrame;
+    attachNonNilAXRefToken(clamped);
+    assert(CascadeWindowNeedsFrameWrite(clamped, usable));
+
+    CascadeWindow *customUsable = makeMockWindow(@"CustomUsable", 800, 100, 400, 400, 5);
+    customUsable.currentFrame = CGRectMake(800, 100, 400, 400);
+    customUsable.targetFrame = customUsable.currentFrame;
+    customUsable.usableFrame = CGRectMake(0, 0, 2000, 2000);
+    attachNonNilAXRefToken(customUsable);
+    assert(!CascadeWindowNeedsFrameWrite(customUsable, usable));
+
+    CascadeWindow *nilWindow = makeMockWindow(@"NilRef", 100, 100, 400, 400, 6);
+    nilWindow.currentFrame = CGRectMake(100, 100, 400, 400);
+    nilWindow.targetFrame = CGRectMake(250, 250, 500, 500);
+    assert(nilWindow.axRef == NULL);
+    assert(!CascadeWindowNeedsFrameWrite(nilWindow, usable));
+    assert(!CascadeLaneNeedsFrameWrite(@[nilWindow], usable));
+    assert(CascadeLaneNeedsFrameWrite(@[nilWindow, positionOnly], usable));
+
+    printf("  [PASS] Lane write decisions include initial writes and the final clamp.\n");
+}
+
+static void testEnhancedUserInterfaceGuardDecision(void) {
+    printf("Running testEnhancedUserInterfaceGuardDecision...\n");
+
+    assert(CascadeShouldDisableEnhancedUserInterface((CFTypeRef)kCFBooleanTrue));
+    assert(!CascadeShouldDisableEnhancedUserInterface((CFTypeRef)kCFBooleanFalse));
+    assert(!CascadeShouldDisableEnhancedUserInterface((CFTypeRef)kCFNull));
+    assert(!CascadeShouldDisableEnhancedUserInterface((__bridge CFTypeRef)@"true"));
+    assert(!CascadeShouldDisableEnhancedUserInterface((__bridge CFTypeRef)@1));
+    assert(!CascadeShouldDisableEnhancedUserInterface(NULL));
+
+    printf("  [PASS] Enhanced UI is disabled only for a true CFBoolean value.\n");
+}
+
 static void testAccessibilityReadBudgetPredicate(void) {
     printf("Running testAccessibilityReadBudgetPredicate...\n");
 
@@ -966,7 +1080,9 @@ int main(int argc, const char * argv[]) {
         testOrderPreservationOnResize(); testPreferredAppOrderSorting();
         testPreferencesPersistence(); testAccessibilityDiagnostics();
         testPositionWriteDecision(); testWindowSnapshotBatchParsing();
-        testSizeReadBackDecision(); testAccessibilityReadBudgetPredicate();
+        testSizeReadBackDecision(); testWindowLaneGrouping();
+        testWindowLaneWriteDecision(); testEnhancedUserInterfaceGuardDecision();
+        testAccessibilityReadBudgetPredicate();
         testAccessibilityCollectorSlotSemantics(); testConcurrentEnumerationDeterminism();
         testActualWindowSizeAndSystemBarClamping(); testWindowStateLayoutAndClamping();
         testAppGroupingMRU(); testAppGroupingSpatial();

@@ -1,4 +1,6 @@
 #import "WindowAccessibility.h"
+#import "WindowEngine.h"
+#import <math.h>
 
 const CFTimeInterval CascadeAccessibilityApplicationReadBudget = 0.5;
 const CFTimeInterval CascadeAccessibilityCollectorJoinTimeout = 2.0;
@@ -11,6 +13,75 @@ BOOL CascadeAccessibilityReadAllowed(CFTimeInterval now,
 
 BOOL CascadeShouldReadBackSizeAfterSizeWrite(BOOL sizeChanged) {
     return sizeChanged;
+}
+
+CGRect CascadeClampedFrameForTargetFrame(CGRect targetFrame,
+                                         CGSize actualSize,
+                                         CGRect usableFrame) {
+    CGFloat minX = usableFrame.origin.x, maxX = usableFrame.origin.x + usableFrame.size.width;
+    CGFloat minY = usableFrame.origin.y, maxY = usableFrame.origin.y + usableFrame.size.height;
+    CGFloat w = actualSize.width > 0 ? actualSize.width : targetFrame.size.width;
+    CGFloat h = actualSize.height > 0 ? actualSize.height : targetFrame.size.height;
+    CGFloat x = targetFrame.origin.x, y = targetFrame.origin.y;
+
+    if (w >= usableFrame.size.width) { x = minX; }
+    else { if (x + w > maxX) x = maxX - w; if (x < minX) x = minX; }
+
+    if (h >= usableFrame.size.height) { y = minY; }
+    else { if (y + h > maxY) y = maxY - h; if (y < minY) y = minY; }
+
+    return CGRectMake(x, y, w, h);
+}
+
+NSArray<NSArray<CascadeWindow *> *> *CascadeGroupWindowsByPID(NSArray<CascadeWindow *> *windows) {
+    NSMutableArray<NSMutableArray<CascadeWindow *> *> *groups = [NSMutableArray array];
+    NSMutableDictionary<NSNumber *, NSMutableArray<CascadeWindow *> *> *groupsByPID =
+        [NSMutableDictionary dictionary];
+    for (CascadeWindow *window in windows) {
+        NSNumber *key = @(window.pid);
+        NSMutableArray<CascadeWindow *> *group = groupsByPID[key];
+        if (!group) {
+            group = [NSMutableArray array];
+            groupsByPID[key] = group;
+            [groups addObject:group];
+        }
+        [group addObject:window];
+    }
+
+    NSMutableArray<NSArray<CascadeWindow *> *> *result =
+        [NSMutableArray arrayWithCapacity:groups.count];
+    for (NSArray<CascadeWindow *> *group in groups) [result addObject:[group copy]];
+    return [result copy];
+}
+
+BOOL CascadeWindowNeedsFrameWrite(CascadeWindow *window, CGRect fallbackUsableFrame) {
+    if (!window || !window.axRef) return NO;
+
+    CGRect target = window.targetFrame;
+    CGRect current = window.currentFrame;
+    BOOL posDiff = fabs(current.origin.x - target.origin.x) > 1.0 ||
+                   fabs(current.origin.y - target.origin.y) > 1.0;
+    BOOL szDiff = fabs(current.size.width - target.size.width) > 1.0 ||
+                  fabs(current.size.height - target.size.height) > 1.0;
+    if (posDiff || szDiff) return YES;
+
+    CGRect usable = !CGRectIsEmpty(window.usableFrame) ? window.usableFrame : fallbackUsableFrame;
+    CGRect finalFrame = CascadeClampedFrameForTargetFrame(target, target.size, usable);
+    return [CascadeEngine shouldWritePositionFromEffectiveOrigin:current.origin
+                                                   clampedOrigin:finalFrame.origin
+                                                     sizeChanged:NO];
+}
+
+BOOL CascadeLaneNeedsFrameWrite(NSArray<CascadeWindow *> *windows, CGRect fallbackUsableFrame) {
+    for (CascadeWindow *window in windows) {
+        if (CascadeWindowNeedsFrameWrite(window, fallbackUsableFrame)) return YES;
+    }
+    return NO;
+}
+
+BOOL CascadeShouldDisableEnhancedUserInterface(CFTypeRef value) {
+    if (!value || CFGetTypeID(value) != CFBooleanGetTypeID()) return NO;
+    return CFBooleanGetValue((CFBooleanRef)value);
 }
 
 NSArray<NSString *> *CascadeWindowSnapshotAttributeNames(void) {
