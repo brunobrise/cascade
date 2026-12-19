@@ -236,6 +236,52 @@ BOOL CascadeWindowHasOnlyMenuChildren(AXUIElementRef window,
     return CascadeChildRolesAreMenuOnly(childRoles);
 }
 
+static NSString *copyStringAttribute(AXUIElementRef element, CFStringRef attribute) {
+    CFTypeRef value = NULL;
+    AXError error = AXUIElementCopyAttributeValue(element, attribute, &value);
+    if (error != kAXErrorSuccess || !value) return nil;
+    if (CFGetTypeID(value) != CFStringGetTypeID()) {
+        CFRelease(value);
+        return nil;
+    }
+    return (__bridge_transfer NSString *)value;
+}
+
+BOOL CascadeElementIsMenuHostWindow(AXUIElementRef window) {
+    if (!window) return NO;
+    NSString *role = copyStringAttribute(window, kAXRoleAttribute);
+    if (![role isEqualToString:@"AXWindow"]) return NO;
+    NSString *subrole = copyStringAttribute(window, kAXSubroleAttribute);
+    if (![subrole isEqualToString:@"AXStandardWindow"]) return NO;
+    NSString *title = copyStringAttribute(window, kAXTitleAttribute);
+    if (!title || title.length > 0) return NO;
+    return CascadeWindowHasOnlyMenuChildren(window, nil, 0);
+}
+
+BOOL CascadeApplicationHasMenuHostWindow(pid_t pid) {
+    if (pid <= 0) return NO;
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (!app) return NO;
+    CFTypeRef windowsValue = NULL;
+    BOOL found = NO;
+    AXError error = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &windowsValue);
+    if (error == kAXErrorSuccess && windowsValue &&
+        CFGetTypeID(windowsValue) == CFArrayGetTypeID()) {
+        NSArray *windows = (__bridge_transfer NSArray *)windowsValue;
+        for (id window in windows) {
+            if (CFGetTypeID((__bridge CFTypeRef)window) != AXUIElementGetTypeID()) continue;
+            if (CascadeElementIsMenuHostWindow((__bridge AXUIElementRef)window)) {
+                found = YES;
+                break;
+            }
+        }
+    } else if (windowsValue) {
+        CFRelease(windowsValue);
+    }
+    CFRelease(app);
+    return found;
+}
+
 AXError CascadeCopyWindowSnapshot(AXUIElementRef element,
                                   NSArray<NSString *> *attributes,
                                   CascadeWindowSnapshot **outSnapshot) {

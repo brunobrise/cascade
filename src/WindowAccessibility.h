@@ -69,6 +69,13 @@ FOUNDATION_EXPORT BOOL CascadeWindowHasOnlyMenuChildren(AXUIElementRef window,
                                                         CascadeAccessibilityCollector *collector,
                                                         CFTimeInterval deadline);
 
+// Direct classification used by watcher notifications, where no window snapshot
+// has been taken. A menu host is an untitled AXStandardWindow with only AXMenu children.
+FOUNDATION_EXPORT BOOL CascadeElementIsMenuHostWindow(AXUIElementRef window);
+
+// Scans an application's current accessibility windows for a menu host.
+FOUNDATION_EXPORT BOOL CascadeApplicationHasMenuHostWindow(pid_t pid);
+
 // Performs AXUIElementCopyMultipleAttributeValues with options = 0 and parses a
 // successful positional response. A batch error is returned for the caller to handle.
 FOUNDATION_EXPORT AXError CascadeCopyWindowSnapshot(AXUIElementRef element,

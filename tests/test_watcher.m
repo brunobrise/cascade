@@ -2,6 +2,12 @@
 #import <assert.h>
 #import "../src/WindowWatcher.h"
 
+@interface WindowWatcher (MenuHostTesting)
+- (BOOL)shouldIgnoreAccessibilityNotification:(NSString *)notification
+                                          element:(AXUIElementRef)element
+                                              pid:(pid_t)pid;
+@end
+
 @interface TestWatcherDelegate : NSObject <WindowWatcherDelegate>
 @property (nonatomic, assign) BOOL changeDetected;
 @end
@@ -12,6 +18,36 @@
     self.changeDetected = YES;
 }
 @end
+
+static void testMenuHostDestroyedCooldown(void) {
+    printf("Running testMenuHostDestroyedCooldown...\n");
+
+    TestWatcherDelegate *delegate = [[TestWatcherDelegate alloc] init];
+    WindowWatcher *watcher = [[WindowWatcher alloc] initWithDelegate:delegate];
+    pid_t fakePID = 999999;
+    NSString *destroyed = (__bridge NSString *)kAXUIElementDestroyedNotification;
+
+    // With no active menu host, an ordinary destroyed event still schedules.
+    assert(![watcher shouldIgnoreAccessibilityNotification:destroyed element:NULL pid:fakePID]);
+
+    // A known menu-host pid drops its closing notification, clears the active
+    // entry, and starts the short cooldown that absorbs the remaining burst.
+    NSMutableSet *active = [watcher valueForKey:@"menuHostPIDs"];
+    [active addObject:@(fakePID)];
+    assert([watcher shouldIgnoreAccessibilityNotification:destroyed element:NULL pid:fakePID]);
+    assert(![[watcher valueForKey:@"menuHostPIDs"] containsObject:@(fakePID)]);
+    assert([watcher shouldIgnoreAccessibilityNotification:destroyed element:NULL pid:fakePID]);
+
+    NSMutableDictionary *ignoreUntil = [watcher valueForKey:@"menuHostDestroyedIgnoreUntil"];
+    ignoreUntil[@(fakePID)] = @(CFAbsoluteTimeGetCurrent() - 1.0);
+    assert(![watcher shouldIgnoreAccessibilityNotification:destroyed element:NULL pid:fakePID]);
+
+    // A normal creation notification without a menu-host element is not filtered.
+    NSString *created = (__bridge NSString *)kAXWindowCreatedNotification;
+    assert(![watcher shouldIgnoreAccessibilityNotification:created element:NULL pid:fakePID]);
+
+    printf("  [PASS] Menu-host destroyed bursts are dropped and normal notifications still schedule.\n");
+}
 
 int main(int argc, const char * argv[]) {
     (void)argc;
@@ -55,6 +91,8 @@ int main(int argc, const char * argv[]) {
         [watcher stopWatching];
         assert(!watcher.isWatching);
         printf("  [PASS] stopWatching cleaned up observers.\n");
+
+        testMenuHostDestroyedCooldown();
 
         printf("=== WindowWatcher Tests Passed! ===\n");
     }

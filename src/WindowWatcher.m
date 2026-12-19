@@ -1,20 +1,32 @@
 #import "WindowWatcher.h"
 #import "WindowEngine.h"
+#import "WindowAccessibility.h"
 
 @interface WindowWatcher ()
 @property (nonatomic, assign) BOOL isWatching;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSValue *> *observers;
 @property (nonatomic, strong) NSTimer *debounceTimer;
+@property (nonatomic, strong) NSMutableSet<NSNumber *> *menuHostPIDs;
+@property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *menuHostDestroyedIgnoreUntil;
 - (void)scheduleDebouncedChange;
+- (BOOL)shouldIgnoreAccessibilityNotification:(NSString *)notification
+                                          element:(AXUIElementRef)element
+                                              pid:(pid_t)pid;
 @end
 
 static void axObserverCallback(AXObserverRef observer, AXUIElementRef element, CFStringRef notification, void *refcon) {
     (void)observer;
-    (void)element;
-    (void)notification;
     WindowWatcher *watcher = (__bridge WindowWatcher *)refcon;
+    NSString *notificationName = [(__bridge NSString *)notification copy];
+    AXUIElementRef retainedElement = element ? (AXUIElementRef)CFRetain(element) : NULL;
+    pid_t pid = 0;
+    if (element) AXUIElementGetPid(element, &pid);
     dispatch_async(dispatch_get_main_queue(), ^{
-        [watcher scheduleDebouncedChange];
+        BOOL ignore = [watcher shouldIgnoreAccessibilityNotification:notificationName
+                                                              element:retainedElement
+                                                                  pid:pid];
+        if (!ignore) [watcher scheduleDebouncedChange];
+        if (retainedElement) CFRelease(retainedElement);
     });
 }
 
@@ -27,6 +39,8 @@ static void axObserverCallback(AXObserverRef observer, AXUIElementRef element, C
         _isWatching = NO;
         _debounceInterval = 0.35;
         _observers = [NSMutableDictionary dictionary];
+        _menuHostPIDs = [NSMutableSet set];
+        _menuHostDestroyedIgnoreUntil = [NSMutableDictionary dictionary];
     }
     return self;
 }
@@ -107,6 +121,37 @@ static BOOL isAppExcluded(NSString *appName, NSArray<NSString *> *excludeApps) {
         }
     }
     [self.observers removeAllObjects];
+    [self.menuHostPIDs removeAllObjects];
+    [self.menuHostDestroyedIgnoreUntil removeAllObjects];
+}
+
+- (BOOL)shouldIgnoreAccessibilityNotification:(NSString *)notification
+                                          element:(AXUIElementRef)element
+                                              pid:(pid_t)pid {
+    if (pid <= 0) return NO;
+    NSNumber *key = @(pid);
+    BOOL destroyed = [notification isEqualToString:(__bridge NSString *)kAXUIElementDestroyedNotification];
+    if (destroyed) {
+        BOOL menuHostActive = [self.menuHostPIDs containsObject:key];
+        if (menuHostActive && !CascadeApplicationHasMenuHostWindow(pid)) {
+            [self.menuHostPIDs removeObject:key];
+            self.menuHostDestroyedIgnoreUntil[key] = @(CFAbsoluteTimeGetCurrent() + 0.5);
+        }
+        if (menuHostActive) return YES;
+        NSNumber *ignoreUntil = self.menuHostDestroyedIgnoreUntil[key];
+        if (ignoreUntil && CFAbsoluteTimeGetCurrent() < ignoreUntil.doubleValue) return YES;
+        if (ignoreUntil) [self.menuHostDestroyedIgnoreUntil removeObjectForKey:key];
+        return NO;
+    }
+
+    BOOL maybeMenuHost = [self.menuHostPIDs containsObject:key] ||
+        [notification isEqualToString:(__bridge NSString *)kAXWindowCreatedNotification];
+    BOOL isMenuHost = maybeMenuHost && element && CascadeElementIsMenuHostWindow(element);
+    if (isMenuHost) {
+        [self.menuHostPIDs addObject:key];
+        return YES;
+    }
+    return NO;
 }
 
 - (void)attachToApp:(NSRunningApplication *)app pid:(pid_t)pid {

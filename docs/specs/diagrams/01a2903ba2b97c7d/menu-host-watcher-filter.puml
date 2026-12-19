@@ -1,0 +1,32 @@
+@startuml menu-host-watcher-filter
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName "Helvetica"
+skinparam sequenceMessageAlign center
+
+title Filtering menu-host notifications in WindowWatcher
+
+participant "AX observer\ncallback" as CB
+participant "WindowWatcher\n(main queue)" as W
+participant "Menu-host\nclassification" as H
+participant "Debounce and\ndelegate" as D
+
+CB -> W: AXWindowCreated(menu host element, pid)
+W -> H: CascadeElementIsMenuHostWindow?
+H --> W: YES (AXStandardWindow, untitled, AXMenu-only children)
+W -> W: remember menuHostPIDs[pid]\ndrop notification
+
+W -> H: later window element events for pid
+H --> W: menu host?
+W -> W: menu element -> drop\nreal window -> continue
+W -> D: scheduleDebouncedChange (real windows only)
+
+CB -> W: AXUIElementDestroyed(pid 13996)
+W -> H: app still has a menu host?
+H --> W: NO
+W -> W: clear active pid\nstart 0.5 s destroyed cooldown\ndrop closing event
+
+CB -> W: remaining AXUIElementDestroyed events
+W -> W: cooldown drops them\nno delegate call
+
+@enduml
